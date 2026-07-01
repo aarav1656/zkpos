@@ -1,0 +1,7 @@
+# circuit build artifacts (regenerate with scripts/build.sh)
+node_modules/
+build/
+ptau/
+
+# keep circuit-keys/ (vk + zkey) committed for the demo per ARCHITECTURE.md
+# keep logs/prove_run.log as captured evidence
