@@ -1,0 +1,119 @@
+{
+  "note": "Canonical demo liabilities book. Reproduces the Merkle-sum root stored on-chain (root_hash 28d91750...eeff7, total 184140). acctCommit = Poseidon(acctId, salt); balances are the private witnesses.",
+  "depth": 4,
+  "reserves": 189140,
+  "accounts": [
+    {
+      "index": 0,
+      "label": "Ava Chen",
+      "acctId": 100000,
+      "salt": 3735879680,
+      "balance": 1500
+    },
+    {
+      "index": 1,
+      "label": "Liam Okoro",
+      "acctId": 100001,
+      "salt": 3735879687,
+      "balance": 250
+    },
+    {
+      "index": 2,
+      "label": "Sofia Rossi",
+      "acctId": 100002,
+      "salt": 3735879694,
+      "balance": 9999
+    },
+    {
+      "index": 3,
+      "label": "Noah Kim",
+      "acctId": 100003,
+      "salt": 3735879701,
+      "balance": 42
+    },
+    {
+      "index": 4,
+      "label": "Maya Patel",
+      "acctId": 100004,
+      "salt": 3735879708,
+      "balance": 100000
+    },
+    {
+      "index": 5,
+      "label": "Ethan Brown",
+      "acctId": 100005,
+      "salt": 3735879715,
+      "balance": 7
+    },
+    {
+      "index": 6,
+      "label": "Zara Ali",
+      "acctId": 100006,
+      "salt": 3735879722,
+      "balance": 3333
+    },
+    {
+      "index": 7,
+      "label": "Lucas Silva",
+      "acctId": 100007,
+      "salt": 3735879729,
+      "balance": 88
+    },
+    {
+      "index": 8,
+      "label": "Emma Nowak",
+      "acctId": 100008,
+      "salt": 3735879736,
+      "balance": 12000
+    },
+    {
+      "index": 9,
+      "label": "Oliver Haddad",
+      "acctId": 100009,
+      "salt": 3735879743,
+      "balance": 640
+    },
+    {
+      "index": 10,
+      "label": "Isla Fischer",
+      "acctId": 100010,
+      "salt": 3735879750,
+      "balance": 5
+    },
+    {
+      "index": 11,
+      "label": "Kai Tanaka",
+      "acctId": 100011,
+      "salt": 3735879757,
+      "balance": 275
+    },
+    {
+      "index": 12,
+      "label": "Nora Abadi",
+      "acctId": 100012,
+      "salt": 3735879764,
+      "balance": 8800
+    },
+    {
+      "index": 13,
+      "label": "Leo Mensah",
+      "acctId": 100013,
+      "salt": 3735879771,
+      "balance": 1
+    },
+    {
+      "index": 14,
+      "label": "Aria Volkov",
+      "acctId": 100014,
+      "salt": 3735879778,
+      "balance": 45000
+    },
+    {
+      "index": 15,
+      "label": "Yara Costa",
+      "acctId": 100015,
+      "salt": 3735879785,
+      "balance": 2200
+    }
+  ]
+}

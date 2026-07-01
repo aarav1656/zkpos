@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   ZK Proof-of-Reserves design tokens.
+   Vault-grade: warm near-black surface, a single gold accent (reserves), and
+   restrained semantic green/red used ONLY for solvency state.
+--------------------------------------------------------------------------- */
+@theme {
+  --color-bg: #0a0a0c;
+  --color-surface: #101014;
+  --color-fg: #ededed;
+  --color-muted: #8a8a94;
+  --color-faint: #5a5a63;
+
+  --color-gold: #d4a24e;
+  --color-gold-bright: #e6b968;
+  --color-gold-dim: #8a6a2e;
+
+  --color-solvent: #34d399;
+  --color-danger: #f4536a;
+  --color-warn: #f0a92c;
+
+  --color-line: rgba(255, 255, 255, 0.07);
+  --color-line-strong: rgba(255, 255, 255, 0.12);
+
+  --font-sans: var(--font-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-space-mono), ui-monospace, monospace;
+
+  --radius-xl: 14px;
+}
+
+@layer base {
+  html {
+    background: var(--color-bg);
+    color-scheme: dark;
+  }
+  body {
+    background:
+      radial-gradient(1100px 600px at 50% -10%, rgba(212, 162, 78, 0.08), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, rgba(212, 162, 78, 0.04), transparent 55%),
+      var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    letter-spacing: -0.011em;
+    min-height: 100vh;
+  }
+  ::selection {
+    background: rgba(212, 162, 78, 0.28);
+  }
+  h1, h2, h3 {
+    letter-spacing: -0.02em;
+  }
+}
+
+@layer components {
+  .tnum {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+  .card {
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xl);
+  }
+  .hairline {
+    border-top: 1px solid var(--color-line);
+  }
+  .grain::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 60;
+    opacity: 0.025;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+}
+
+/* focus ring, accessible */
+:where(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
