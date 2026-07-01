@@ -26,7 +26,7 @@ import {
 
 export const CONTRACT_ID =
   process.env.NEXT_PUBLIC_CONTRACT_ID ??
-  "CB7TTXIUAFIUSICXTAZRB6MNVON6Y3V24RRYNEGF5NGDAOX75L3UBDKD";
+  "CAKOITWQ2HEBEWY6A7ZH7N3YY43VJAYFNTJECV333E5B2ZDYOKYU5IB7";
 export const RPC_URL =
   process.env.NEXT_PUBLIC_RPC_URL ?? "https://soroban-testnet.stellar.org";
 export const HORIZON_URL =
@@ -113,7 +113,16 @@ export type Attestation = {
   epoch: number;
   rootHashHex: string;
   totalLiabilities: bigint;
+  /** ZK-declared reserves (public input the circuit proves >= liabilities). */
   reserves: bigint;
+  /** Reserve holder whose live token balance backed this attestation. */
+  reserveHolder: string;
+  /** Token contract (SAC) the reserve balance was read from. */
+  reserveToken: string;
+  /** Real on-chain balance read cross-contract at submit; enforced >= reserves. */
+  boundReserves: bigint;
+  /** Ledger sequence at which the on-chain balance was read and bound. */
+  boundLedger: number;
   timestamp: number;
 };
 
@@ -141,8 +150,24 @@ export async function getAttestation(): Promise<Attestation | null> {
     rootHashHex: rootHex,
     totalLiabilities: beHexToBigInt(totalHex),
     reserves: beHexToBigInt(resHex),
+    reserveHolder: String(native.reserve_holder),
+    reserveToken: String(native.reserve_token),
+    boundReserves: BigInt(native.bound_reserves),
+    boundLedger: Number(native.bound_ledger),
     timestamp: Number(native.timestamp),
   };
+}
+
+/**
+ * The reserve holder's live balance in the bound token, read right now
+ * (cross-contract) via the contract's `live_reserve_balance`. Lets the board
+ * show current backing independent of the last attestation.
+ */
+export async function liveReserveBalance(): Promise<bigint> {
+  const retval = await withRetry(() => simulateRead("live_reserve_balance"), {
+    label: "live_reserve_balance",
+  });
+  return BigInt(scValToNative(retval) as bigint);
 }
 
 export async function epochCount(): Promise<number> {

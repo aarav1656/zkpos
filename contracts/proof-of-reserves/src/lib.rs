@@ -18,8 +18,8 @@ mod groth16;
 
 use groth16::{verify, Groth16Proof, VerificationKey};
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, BytesN,
-    Env, Vec, crypto::bn254::Bn254Fr,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
+    Address, BytesN, Env, Vec, crypto::bn254::Bn254Fr,
 };
 
 // Compile-time verification keys (real BN254 VKs, big-endian byte layout).
@@ -33,7 +33,9 @@ const SOLVENCY_N_PUBLIC: u32 = 3;
 const INCLUSION_N_PUBLIC: u32 = 2;
 
 /// A stored solvency attestation. Its mere existence proves the contract
-/// verified the Groth16 proof on-chain (submit panics on an invalid proof).
+/// verified the Groth16 proof on-chain (submit panics on an invalid proof)
+/// AND that the ZK-declared `reserves` was backed by a real on-chain balance
+/// held by `reserve_holder` at ledger `bound_ledger`.
 #[contracttype]
 #[derive(Clone)]
 pub struct Attestation {
@@ -41,12 +43,34 @@ pub struct Attestation {
     pub root_hash: BytesN<32>,
     /// Total liabilities carried in the root (BN254 Fr).
     pub total_liabilities: BytesN<32>,
-    /// Attested reserves figure (BN254 Fr).
+    /// ZK-declared reserves figure (BN254 Fr). The circuit proves
+    /// `total_liabilities <= reserves`; the contract additionally proves
+    /// `reserves <= bound_reserves` (the real on-chain balance below).
     pub reserves: BytesN<32>,
+    /// The reserve holder whose live token balance backed this attestation.
+    pub reserve_holder: Address,
+    /// The token contract (SAC) the reserve balance was read from.
+    pub reserve_token: Address,
+    /// The reserve holder's live on-chain balance, read cross-contract at
+    /// submit time. Enforced `>= reserves`, so this is the real, contract-bound
+    /// floor of the reserves figure (not a prover-declared number).
+    pub bound_reserves: i128,
+    /// Ledger sequence at which the on-chain balance was read and bound.
+    pub bound_ledger: u32,
     /// Ledger timestamp at which the attestation was verified and stored.
     pub timestamp: u64,
     /// Monotonic attestation epoch (0-based).
     pub epoch: u32,
+}
+
+/// The immutable reserve-binding config set at deploy time.
+#[contracttype]
+#[derive(Clone)]
+pub struct ReserveConfig {
+    /// Account/contract that must hold the reserve balance.
+    pub reserve_holder: Address,
+    /// Token contract (SAC) the reserve balance is read from.
+    pub reserve_token: Address,
 }
 
 #[contracttype]
@@ -55,6 +79,8 @@ enum DataKey {
     Latest,
     /// Next epoch counter.
     Epoch,
+    /// Immutable reserve-binding config (holder + token), set in constructor.
+    Config,
 }
 
 /// Contract-level errors.
@@ -70,6 +96,15 @@ pub enum Error {
     Insolvent = 3,
     /// verify_inclusion called before any attestation was stored.
     NoAttestation = 4,
+    /// ZK-declared `reserves` exceeds the reserve holder's real on-chain
+    /// balance: the reserves figure is not backed. Attestation is rejected.
+    ReserveUnbacked = 5,
+    /// `reserves` field element does not fit in the i128 balance domain
+    /// (top 16 bytes nonzero or would overflow a positive i128).
+    ReservesOutOfRange = 6,
+    /// Reserve-binding config was never set (contract deployed without a
+    /// constructor). Should be impossible for a correctly deployed instance.
+    NotConfigured = 7,
 }
 
 fn map_g16(e: groth16::Groth16Error) -> Error {
@@ -110,6 +145,32 @@ fn inclusion_vk(env: &Env) -> VerificationKey {
     )
 }
 
+/// Interpret a 32-byte big-endian BN254 field element as a non-negative i128
+/// (the domain of a Soroban token balance). Returns `None` if the value cannot
+/// fit a positive i128 (any of the top 16 bytes set, or the high bit of the
+/// low 16 bytes set). Reserve figures are small integers, so a legitimate
+/// solvency public input always fits.
+fn be32_to_i128(b: &BytesN<32>) -> Option<i128> {
+    let a = b.to_array();
+    let mut i = 0;
+    while i < 16 {
+        if a[i] != 0 {
+            return None;
+        }
+        i += 1;
+    }
+    if a[16] & 0x80 != 0 {
+        return None;
+    }
+    let mut v: i128 = 0;
+    let mut j = 16;
+    while j < 32 {
+        v = (v << 8) | (a[j] as i128);
+        j += 1;
+    }
+    Some(v)
+}
+
 /// Unsigned big-endian comparison: returns true if `a >= b`.
 fn ge_be(a: &BytesN<32>, b: &BytesN<32>) -> bool {
     let a = a.to_array();
@@ -127,11 +188,32 @@ pub struct ProofOfReserves;
 
 #[contractimpl]
 impl ProofOfReserves {
-    /// Verify a solvency Groth16 proof on-chain and, ONLY if valid, store the
-    /// attested {rootHash, totalLiabilities, reserves, timestamp}.
+    /// Bind this instance to a real on-chain reserve holder and token (SAC).
+    /// The reserve figure carried in every future solvency proof is checked
+    /// against `reserve_holder`'s live balance in `reserve_token`. Immutable:
+    /// there is no setter, so the binding target cannot be rigged post-deploy.
+    pub fn __constructor(env: Env, reserve_holder: Address, reserve_token: Address) {
+        env.storage().instance().set(
+            &DataKey::Config,
+            &ReserveConfig {
+                reserve_holder,
+                reserve_token,
+            },
+        );
+    }
+
+    /// Verify a solvency Groth16 proof on-chain and bind its reserves figure to
+    /// a real on-chain balance. Stores the attestation ONLY if all hold:
+    ///   1. the Groth16 solvency proof verifies (BN254 pairing check),
+    ///   2. `reserves >= totalLiabilities` (defense in depth vs. the circuit),
+    ///   3. `reserves <= reserve_holder.balance(reserve_token)` read live,
+    ///      cross-contract, at this ledger.
     ///
-    /// Panics (nothing is stored) if the proof is invalid, the public-signal
-    /// count is wrong, or reserves < totalLiabilities. Returns the epoch.
+    /// End-to-end this enforces `totalLiabilities <= reserves <= on-chain
+    /// balance`: liabilities are ZK-proven <= reserves, and reserves is
+    /// contract-bound to a real token balance the prover cannot fake.
+    ///
+    /// Panics (nothing is stored) on any failing check. Returns the epoch.
     ///
     /// `public_signals` = [rootHash, totalLiabilities, reserves].
     pub fn submit_attestation(
@@ -162,6 +244,30 @@ impl ProofOfReserves {
             panic_with_error!(&env, Error::Insolvent);
         }
 
+        // ---- Reserve binding: the differentiator ----
+        // Read the reserve holder's LIVE token balance cross-contract and
+        // require the ZK-declared reserves to be backed by it. This makes the
+        // reserves figure a fact about chain state, not a prover assertion.
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+
+        let declared_reserves = match be32_to_i128(&reserves) {
+            Some(v) => v,
+            None => panic_with_error!(&env, Error::ReservesOutOfRange),
+        };
+
+        let onchain_reserves =
+            token::TokenClient::new(&env, &config.reserve_token).balance(&config.reserve_holder);
+
+        if declared_reserves > onchain_reserves {
+            // The prover declared more reserves than actually exist on-chain.
+            panic_with_error!(&env, Error::ReserveUnbacked);
+        }
+
+        let bound_ledger = env.ledger().sequence();
+
         let store = env.storage().persistent();
         let epoch: u32 = store.get(&DataKey::Epoch).unwrap_or(0);
 
@@ -169,6 +275,10 @@ impl ProofOfReserves {
             root_hash: root_hash.clone(),
             total_liabilities,
             reserves,
+            reserve_holder: config.reserve_holder.clone(),
+            reserve_token: config.reserve_token.clone(),
+            bound_reserves: onchain_reserves,
+            bound_ledger,
             timestamp: env.ledger().timestamp(),
             epoch,
         };
@@ -178,7 +288,7 @@ impl ProofOfReserves {
 
         env.events().publish(
             (symbol_short!("attest"), symbol_short!("solvent")),
-            (epoch, root_hash),
+            (epoch, root_hash, onchain_reserves),
         );
 
         epoch
@@ -228,6 +338,32 @@ impl ProofOfReserves {
     /// Number of attestations stored so far (next epoch index).
     pub fn epoch_count(env: Env) -> u32 {
         env.storage().persistent().get(&DataKey::Epoch).unwrap_or(0)
+    }
+
+    /// The immutable reserve-binding config (holder + token) this instance was
+    /// deployed against.
+    pub fn reserve_config(env: Env) -> Option<ReserveConfig> {
+        env.storage().instance().get(&DataKey::Config)
+    }
+
+    /// The reserve holder's LIVE balance in the bound token, read right now,
+    /// cross-contract. Lets the public board show current backing independent
+    /// of the last attestation. Panics `NotConfigured` if never configured.
+    pub fn live_reserve_balance(env: Env) -> i128 {
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+        token::TokenClient::new(&env, &config.reserve_token).balance(&config.reserve_holder)
+    }
+
+    /// Compact binding info from the latest attestation:
+    /// `(reserve_holder, bound_reserves, bound_ledger)`.
+    pub fn bound_reserve_info(env: Env) -> Option<(Address, i128, u32)> {
+        env.storage()
+            .persistent()
+            .get::<_, Attestation>(&DataKey::Latest)
+            .map(|a| (a.reserve_holder, a.bound_reserves, a.bound_ledger))
     }
 }
 

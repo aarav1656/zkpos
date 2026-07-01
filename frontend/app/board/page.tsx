@@ -7,6 +7,7 @@ import {
   contractUrl,
   epochCount,
   getAttestation,
+  liveReserveBalance,
 } from "@/lib/stellar";
 import { fmtRatio, fmtTimestamp, fmtUnits, shortHex } from "@/lib/format";
 
@@ -14,7 +15,7 @@ type State =
   | { k: "loading" }
   | { k: "empty" }
   | { k: "error"; msg: string }
-  | { k: "ok"; att: Attestation; epochs: number };
+  | { k: "ok"; att: Attestation; epochs: number; liveBalance: bigint | null };
 
 export default function BoardPage() {
   const [state, setState] = useState<State>({ k: "loading" });
@@ -27,7 +28,15 @@ export default function BoardPage() {
         setState({ k: "empty" });
         return;
       }
-      setState({ k: "ok", att, epochs });
+      // Live on-chain balance of the bound reserve holder, read right now.
+      // Non-fatal: the stored bound figure still stands if this read lags.
+      let liveBalance: bigint | null = null;
+      try {
+        liveBalance = await liveReserveBalance();
+      } catch (err) {
+        console.error("[board] live_reserve_balance read failed", err);
+      }
+      setState({ k: "ok", att, epochs, liveBalance });
     } catch (err) {
       console.error("[board] load failed", err);
       setState({ k: "error", msg: String((err as Error)?.message ?? err) });
@@ -46,9 +55,10 @@ export default function BoardPage() {
         </div>
         <h1 className="text-3xl font-semibold md:text-4xl">Solvency board</h1>
         <p className="max-w-2xl text-[var(--color-muted)]">
-          The latest attestation stored on-chain. A stored attestation can only
-          exist if the Soroban contract verified the Groth16 solvency proof, so
-          its presence is the proof of solvency. No customer balance is revealed.
+          The latest attestation stored on-chain. It exists only because the
+          Soroban contract verified the Groth16 solvency proof AND read the
+          reserve holder&apos;s live token balance, requiring the declared
+          reserves to be backed by it. No customer balance is revealed.
         </p>
       </header>
 
@@ -84,7 +94,14 @@ export default function BoardPage() {
         </Card>
       )}
 
-      {state.k === "ok" && <BoardOk att={state.att} epochs={state.epochs} onRefresh={() => void load()} />}
+      {state.k === "ok" && (
+        <BoardOk
+          att={state.att}
+          epochs={state.epochs}
+          liveBalance={state.liveBalance}
+          onRefresh={() => void load()}
+        />
+      )}
     </div>
   );
 }
@@ -92,16 +109,56 @@ export default function BoardPage() {
 function BoardOk({
   att,
   epochs,
+  liveBalance,
   onRefresh,
 }: {
   att: Attestation;
   epochs: number;
+  liveBalance: bigint | null;
   onRefresh: () => void;
 }) {
   const solvent = att.reserves >= att.totalLiabilities;
   const surplus = att.reserves - att.totalLiabilities;
+  // The reserves figure is bound to a real balance: reserves <= bound_reserves.
+  const backed = att.boundReserves >= att.reserves;
   return (
     <div className="flex flex-col gap-6">
+      {/* reserve-binding badge -- the differentiator */}
+      <div
+        className={`flex flex-col gap-3 rounded-xl border p-5 sm:flex-row sm:items-center sm:justify-between ${
+          backed
+            ? "border-[var(--color-gold)]/40 bg-[var(--color-gold)]/[0.06]"
+            : "border-[var(--color-danger)]/30 bg-[var(--color-danger)]/[0.06]"
+        }`}
+      >
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 grid h-9 w-9 place-items-center rounded-full bg-[var(--color-gold)]/15 text-[var(--color-gold-bright)]">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 2 4 5v6c0 5 3.4 8.5 8 11 4.6-2.5 8-6 8-11V5l-8-3Z"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinejoin="round"
+              />
+              <path d="m9 12 2 2 4-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <div>
+            <div className="font-semibold text-[var(--color-gold-bright)]">
+              Reserves cryptographically bound to on-chain balance
+            </div>
+            <div className="text-sm text-[var(--color-muted)]">
+              The contract read the holder&apos;s live token balance and required{" "}
+              <span className="tnum">reserves ≤ balance</span> before storing this
+              attestation. The figure is not prover-declared.
+            </div>
+          </div>
+        </div>
+        <Pill tone={backed ? "gold" : "danger"}>
+          <Dot tone={backed ? "gold" : "danger"} />
+          reserves {backed ? "≤" : ">"} on-chain balance
+        </Pill>
+      </div>
       {/* verdict banner */}
       <div
         className={`flex flex-col gap-4 rounded-xl border p-6 sm:flex-row sm:items-center sm:justify-between ${
@@ -157,9 +214,14 @@ function BoardOk({
             sub="attested, in token units"
           />
           <Stat
-            label="Reserves"
+            label="ZK-declared reserves"
             value={fmtUnits(att.reserves)}
-            sub="attested figure (public input)"
+            sub="proven ≥ liabilities in ZK"
+          />
+          <Stat
+            label="On-chain reserves (bound)"
+            value={fmtUnits(att.boundReserves)}
+            sub={`live balance at ledger ${att.boundLedger}`}
             tone="gold"
           />
           <Stat
@@ -168,7 +230,6 @@ function BoardOk({
             sub={`surplus ${fmtUnits(surplus)}`}
             tone={solvent ? "solvent" : "danger"}
           />
-          <Stat label="Epoch" value={att.epoch} sub={`${epochs} attestation${epochs === 1 ? "" : "s"} total`} />
         </div>
       </Card>
 
@@ -188,6 +249,36 @@ function BoardOk({
           </Row>
           <Row k="Verified at">
             <span className="tnum text-sm">{fmtTimestamp(att.timestamp)}</span>
+          </Row>
+          <Row k="Reserve holder">
+            <a
+              href={`https://stellar.expert/explorer/testnet/account/${att.reserveHolder}`}
+              target="_blank"
+              rel="noreferrer"
+              className="tnum text-sm text-[var(--color-gold-bright)] hover:underline"
+              title={att.reserveHolder}
+            >
+              {shortHex(att.reserveHolder, 6, 6)} ↗
+            </a>
+          </Row>
+          <Row k="Reserve token (SAC)">
+            <a
+              href={`https://stellar.expert/explorer/testnet/contract/${att.reserveToken}`}
+              target="_blank"
+              rel="noreferrer"
+              className="tnum text-sm text-[var(--color-gold-bright)] hover:underline"
+              title={att.reserveToken}
+            >
+              {shortHex(att.reserveToken, 6, 6)} ↗
+            </a>
+          </Row>
+          <Row k="Bound at ledger">
+            <span className="tnum text-sm">{att.boundLedger}</span>
+          </Row>
+          <Row k="Live holder balance (now)">
+            <span className="tnum text-sm">
+              {liveBalance == null ? "—" : fmtUnits(liveBalance)}
+            </span>
           </Row>
         </dl>
         <div className="hairline pt-4">
