@@ -17,7 +17,6 @@ import {
   Contract,
   TransactionBuilder,
   Networks,
-  Keypair,
   Account,
   BASE_FEE,
   xdr,
@@ -196,73 +195,34 @@ export type SubmitResult = {
 };
 
 /**
- * Submit a real solvency attestation on-chain. Signs with the provided testnet
- * secret key (kept in browser memory only), waits for the receipt with a
- * lag-tolerant poll, and returns the tx hash + stored epoch.
+ * Submit a real solvency attestation on-chain. The proof is generated in the
+ * browser; signing + submission happen SERVER-SIDE in the /api/submit-attestation
+ * route handler, which holds the issuer key (ISSUER_SECRET in .env.local). No
+ * signing secret ever reaches the browser bundle. The proof + public signals are
+ * sent as hex; the route returns the real tx hash + stored epoch.
  */
 export async function submitAttestation(
-  secretKey: string,
   proofBytes: Uint8Array,
   signalBytes: Uint8Array[],
 ): Promise<SubmitResult> {
-  const keypair = Keypair.fromSecret(secretKey.trim());
-  const srv = server();
-  const contract = new Contract(CONTRACT_ID);
+  const proofHex = bufToHex(proofBytes);
+  const signalsHex = signalBytes.map(bufToHex);
 
-  const account = await srv.getAccount(keypair.publicKey());
-  const built = new TransactionBuilder(account, {
-    fee: (BigInt(BASE_FEE) * 1000n).toString(), // headroom for Groth16 CPU cost
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(
-      contract.call("submit_attestation", bytesScVal(proofBytes), signalsScVal(signalBytes)),
-    )
-    .setTimeout(120)
-    .build();
-
-  // prepareTransaction runs the preflight simulation. If the proof were invalid
-  // the contract traps here (#1 InvalidSolvencyProof) and this throws BEFORE any
-  // ledger tx is created -- the intended security outcome.
-  let prepared;
+  const res = await fetch("/api/submit-attestation", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ proofHex, signalsHex }),
+  });
+  let body: { ok?: boolean; hash?: string; epoch?: number; ledger?: number; error?: string };
   try {
-    prepared = await srv.prepareTransaction(built);
-  } catch (err) {
-    throw new Error(
-      "Preflight rejected the attestation. The contract verifies the Groth16 proof during simulation; an invalid proof cannot be submitted. " +
-        String((err as Error)?.message ?? err),
-    );
+    body = await res.json();
+  } catch {
+    throw new Error(`submit-attestation returned non-JSON (status ${res.status})`);
   }
-  prepared.sign(keypair);
-
-  const sent = await srv.sendTransaction(prepared);
-  if (sent.status === "ERROR") {
-    throw new Error(`sendTransaction ERROR: ${JSON.stringify(sent.errorResult ?? sent)}`);
+  if (!res.ok || !body.ok || !body.hash) {
+    throw new Error(body.error ?? `submit-attestation failed (status ${res.status})`);
   }
-  const hash = sent.hash;
-
-  // Poll for the receipt, tolerating NOT_FOUND while the tx is still indexing.
-  const receipt = await withRetry(
-    async () => {
-      const res = await srv.getTransaction(hash);
-      if (res.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        throw new Error("receipt not found yet");
-      }
-      return res;
-    },
-    { tries: 12, delayMs: 2500, label: "getTransaction" },
-  );
-
-  if (receipt.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(`Transaction ${hash} failed on-chain: ${receipt.status}`);
-  }
-
-  let epoch = -1;
-  try {
-    if (receipt.returnValue) epoch = Number(scValToNative(receipt.returnValue));
-  } catch (err) {
-    console.error("[stellar] failed to decode submit return value", err);
-  }
-  return { hash, epoch, ledger: receipt.ledger };
+  return { hash: body.hash, epoch: body.epoch ?? -1, ledger: body.ledger ?? 0 };
 }
 
 /** Verify a tx hash resolves as successful on Horizon (independent confirmation). */

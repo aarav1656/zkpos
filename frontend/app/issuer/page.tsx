@@ -43,12 +43,9 @@ type Outcome =
     }
   | { k: "error"; msg: string };
 
-const ENV_SECRET = process.env.NEXT_PUBLIC_ISSUER_SECRET ?? "";
-
 export default function IssuerPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [reserves, setReserves] = useState<string>("189140");
-  const [secret, setSecret] = useState<string>(ENV_SECRET);
   const [steps, setSteps] = useState<Step[]>(
     STEP_LABELS.map((label) => ({ label, state: "pending" })),
   );
@@ -149,20 +146,12 @@ export default function IssuerPage() {
       setStep(2, "active");
       setStep(2, "done");
 
-      // 4. submit
-      if (!secret) {
-        setStep(3, "error");
-        setOutcome({
-          k: "error",
-          msg: "Enter a funded testnet secret key (S…) to sign the attestation. It stays in this tab and is never sent anywhere except to sign the transaction.",
-        });
-        return;
-      }
+      // 4. submit (signed server-side by the issuer key held in .env.local)
       setStep(3, "active");
       const rootHex = proof.publicSignals[0]
         ? BigInt(proof.publicSignals[0]).toString(16).padStart(64, "0")
         : "";
-      const res = await submitAttestation(secret, proof.proofBytes, proof.signalBytes);
+      const res = await submitAttestation(proof.proofBytes, proof.signalBytes);
       setStep(3, "done");
 
       // 5. receipt already awaited inside submitAttestation
@@ -317,19 +306,16 @@ export default function IssuerPage() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-2">
-            <Label>Issuer signing key (testnet, S…)</Label>
-            <input
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              type="password"
-              placeholder="S… kept in this tab only"
-              disabled={running}
-              className="tnum rounded-lg border border-[var(--color-line-strong)] bg-transparent px-3 py-2 text-sm focus:border-[var(--color-gold)] focus:outline-none"
-            />
+          <div className="flex flex-col gap-2 rounded-lg border border-[var(--color-line)] bg-white/[0.02] px-3 py-2.5">
+            <Label>Signing</Label>
             <p className="text-xs leading-relaxed text-[var(--color-faint)]">
-              Used only to sign the submit transaction in your browser. Prefilled
-              from NEXT_PUBLIC_ISSUER_SECRET if set. Never hardcode a mainnet key.
+              The proof is generated here in your browser. The final
+              <span className="text-[var(--color-muted)]"> submit_attestation </span>
+              is signed and broadcast by a server-only route
+              (<span className="tnum">/api/submit-attestation</span>) using the
+              issuer key from <span className="tnum">.env.local</span>. No signing
+              secret is ever shipped to the browser. Freighter / Stellar Wallets
+              Kit is a drop-in replacement for the signer.
             </p>
           </div>
 

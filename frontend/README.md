@@ -25,7 +25,7 @@ Three views:
 
 | Item | Value |
 |---|---|
-| Contract ID | `CB7TTXIUAFIUSICXTAZRB6MNVON6Y3V24RRYNEGF5NGDAOX75L3UBDKD` |
+| Contract ID | `CAKOITWQ2HEBEWY6A7ZH7N3YY43VJAYFNTJECV333E5B2ZDYOKYU5IB7` |
 | Network | Stellar testnet, Protocol 27 |
 | RPC | `https://soroban-testnet.stellar.org` |
 | Horizon | `https://horizon-testnet.stellar.org` |

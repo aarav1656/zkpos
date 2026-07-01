@@ -17,6 +17,7 @@
     "next": "^15.5.4",
     "react": "19.0.0",
     "react-dom": "19.0.0",
+    "server-only": "^0.0.1",
     "snarkjs": "0.7.5"
   },
   "devDependencies": {
