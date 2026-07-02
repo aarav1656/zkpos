@@ -233,6 +233,27 @@ function BoardOk({
         </div>
       </Card>
 
+      <Card>
+        <div className="grid gap-8 sm:grid-cols-2">
+          <Stat
+            label="Reserve control"
+            value={att.controlProven ? "proven" : "not set"}
+            sub="reserve holder authorized the attestation"
+            tone={att.controlProven ? "solvent" : "danger"}
+          />
+          <Stat
+            label="Signed non-omission"
+            value={att.nonOmissionInCircuit ? "in circuit" : "not latest"}
+            sub={
+              att.nonOmissionInCircuit
+                ? "public signer keys pinned to self-registered customers"
+                : "Latest may be base, risk, or multi attestation"
+            }
+            tone={att.nonOmissionInCircuit ? "solvent" : "gold"}
+          />
+        </div>
+      </Card>
+
       {/* provenance */}
       <Card className="flex flex-col gap-5">
         <div className="flex items-center justify-between">
@@ -277,7 +298,7 @@ function BoardOk({
           </Row>
           <Row k="Live holder balance (now)">
             <span className="tnum text-sm">
-              {liveBalance == null ? "—" : fmtUnits(liveBalance)}
+              {liveBalance == null ? "pending" : fmtUnits(liveBalance)}
             </span>
           </Row>
         </dl>

@@ -20,27 +20,25 @@ attestation whose declared reserves exceeds it. So the chain enforces
 
 ## Highlights (all verified on Stellar testnet, Protocol 27)
 
-Current contract (all advanced upgrades):
-[`CDMYXSLEMVHMZX22SVKPAAI6ON23HD4CNYALGBGNA43L7QCSSOXUR4AT`](https://stellar.expert/explorer/testnet/contract/CDMYXSLEMVHMZX22SVKPAAI6ON23HD4CNYALGBGNA43L7QCSSOXUR4AT)
-· `23/23` contract tests pass. (Prior M4/upgrades instance:
-[`CD547PEN…`](https://stellar.expert/explorer/testnet/contract/CD547PEN53FRUV6VQMSAHMETVCXHXCHLENUBKKMQD7PI36F3W72IXRGI).)
+Current fixed contract (all advanced upgrades plus adversarial-audit fixes):
+[`CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK`](https://stellar.expert/explorer/testnet/contract/CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK)
+· `25/25` contract tests pass.
 
-- **IN-CIRCUIT non-omission (UPGRADE 1, strongest form): VERIFIED.** Each customer's
-  Baby-JubJub EdDSA signature is verified **inside the SNARK**
-  (`signed_solvency.circom`, 43,034 constraints) and the signer-key multiset is pinned
-  to a published `pubkeyHash`. A solvency proof that **omits a registered account or
-  forges a signature is UNPROVABLE** (witness unsatisfiable — see `scripts/prove_signed.sh`).
-  Verified on-chain: `submit_signed_attestation` tx `567a09bc…`, stored
-  `non_omission_in_circuit: true`. This makes non-omission cryptographic, not
-  bulletin-board vigilance. See [`ADVANCED-STATUS.md`](ADVANCED-STATUS.md).
-- **Multi-asset / multi-holder reserves (UPGRADE 2): VERIFIED.** Reserves bound to the
-  **aggregate** of multiple live scaled balances across accounts/assets, control of
-  every leg required. Testnet: 2 assets (USDC@1x + ZKB@2x) → `aggregate_reserves=289140`
-  backing declared 189140; `submit_multi_attestation` tx `aeb8aa6d…`.
-- **Concentration / risk limits (UPGRADE 3): VERIFIED.** `risk_solvency.circom` proves
-  no account > 40% of the book AND reserves ≥ 105% of liabilities, in zero knowledge; a
-  concentrated/under-collateralized book is unprovable. On-chain: `submit_risk_attestation`
-  tx `f9dac6ea…`.
+- **IN-CIRCUIT non-omission (FIX 1): VERIFIED.** Each customer's Baby-JubJub
+  EdDSA signature is verified **inside the SNARK** and each leaf's signer key is
+  a public input pinned against a CUSTOMER-self-registered ordered key list. The
+  issuer no longer authors the registered-set commitment. Honest tx:
+  `submit_signed_attestation` `cec46e6c…`; omission with a filler key at slot C
+  is rejected on-chain during simulation with `Error #10`.
+- **Multi-holder, same-unit reserves (FIX 2): VERIFIED.** Reserve legs aggregate
+  live 1:1 balances only. Non-1:1 issuer-set scale is rejected with `Error #13`.
+  Accepted same-unit `submit_multi_attestation` tx `f8631c70…` stores aggregate
+  reserves `189140`.
+- **Concentration / risk limits (FIX 3): VERIFIED with honest scope.**
+  `risk_solvency.circom` proves a per-LEAF concentration cap and reserves ≥ 105%
+  of liabilities. A leaf-concentrated or undercollateralized book is unprovable.
+  Per-customer concentration needs keyed leaves merged into the risk circuit and
+  is NOT-YET.
 
 - **Reserves bound to a real on-chain balance (M4): VERIFIED.** `submit_attestation`
   reads `balance(reserve_holder, token)` cross-contract and rejects `ReserveUnbacked #5`
@@ -153,21 +151,17 @@ PRD.md, ARCHITECTURE.md
 
 ## Limitations (honest, consolidated)
 
-- **Book omission is now cryptographically prevented (in-circuit).** `signed_solvency.circom`
-  verifies each customer's Baby-JubJub EdDSA signature INSIDE the SNARK and pins the
-  signer-key multiset to a published `pubkeyHash`, so a solvency proof cannot omit a
-  registered account or invent an unsigned one — the omission/forgery witness is
-  unsatisfiable (`scripts/prove_signed.sh`). The assumption reduces from per-epoch
-  vigilance to a **one-time registration check** against the published commitment.
-  Remaining: the registered-set commitment must be published/governed (here
-  reserve-holder authorized). The earlier on-chain-ed25519 tier (detectable-only,
-  bulletin-board) is retained as the weaker fallback. See
-  [`ADVANCED-STATUS.md`](ADVANCED-STATUS.md).
-- **Multi-asset / multi-holder reserves: DONE.** `submit_multi_attestation` binds the
-  declared reserves to the **aggregate** of live scaled balances across multiple
-  (holder, token, scale) legs, requiring control of every leg. NOT-YET: cross-chain
-  reserves; and holding a balance is control, **not** proof of segregated custody
-  (control ≠ segregation).
+- **Book omission is now prevented by customer-authored registration plus
+  in-circuit signatures.** `signed_solvency.circom` verifies each customer's
+  Baby-JubJub EdDSA signature INSIDE the SNARK and exposes signer keys as public
+  inputs. `submit_signed_attestation` pins those keys position-by-position
+  against the customer-self-registered list. An omitted registered customer is
+  rejected on-chain with `Error #10`. The earlier on-chain-ed25519 tier is
+  retained as the weaker fallback. See [`ADVANCED-STATUS.md`](ADVANCED-STATUS.md).
+- **Multi-holder same-unit reserves: DONE.** `submit_multi_attestation` binds the
+  declared reserves to the aggregate of live 1:1 balances across reserve legs,
+  requiring control of every leg. Non-1:1 scale is rejected. NOT-YET: oracle-priced
+  cross-asset reserves, cross-chain reserves, and proof of segregated custody.
 - **Trusted setup: phase-2 single-contributor.** Groth16 phase-2 is a single-contributor
   setup, not a production multi-party ceremony (phase-1 is the public Hermez ptau). A
   production deployment needs a ceremony. See `circuits/README.md`.

@@ -21,7 +21,7 @@ export function shortHex(hex: string, head = 8, tail = 6): string {
 }
 
 export function fmtTimestamp(unixSeconds: number): string {
-  if (!unixSeconds) return "—";
+  if (!unixSeconds) return "n/a";
   const d = new Date(unixSeconds * 1000);
   return d.toUTCString().replace("GMT", "UTC");
 }

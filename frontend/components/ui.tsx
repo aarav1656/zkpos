@@ -20,7 +20,7 @@ export function Button({
   className?: string;
 }) {
   const base =
-    "inline-flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed";
+    "inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out active:translate-y-px disabled:cursor-not-allowed disabled:opacity-40 disabled:active:translate-y-0";
   const tones: Record<Tone, string> = {
     gold: "bg-[var(--color-gold)] text-black hover:bg-[var(--color-gold-bright)] shadow-[0_0_0_1px_rgba(212,162,78,0.3),0_8px_24px_-12px_rgba(212,162,78,0.7)]",
     ghost:

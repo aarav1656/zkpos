@@ -273,7 +273,7 @@ export default function IssuerPage() {
           <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-4 py-3">
             <Label>Total liabilities (computed locally)</Label>
             <span className="tnum text-lg text-[var(--color-fg)]">
-              {hasNegative ? "— forged —" : fmtUnits(total)}
+              {hasNegative ? "forged" : fmtUnits(total)}
             </span>
           </div>
         </Card>

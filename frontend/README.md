@@ -1,4 +1,4 @@
-# ZK Proof-of-Reserves — Frontend
+# ZK Proof-of-Reserves - Frontend
 
 A real web app for the proof-of-reserves system. Proofs are generated
 **client-side** with snarkjs (WASM) and verified **on-chain** by the deployed
@@ -6,17 +6,22 @@ Soroban contract on Stellar testnet. No mocked proofs, no fake tx hashes, no
 hardcoded results: every proof is computed in the browser and every write is a
 real transaction.
 
-Three views:
+Four views:
 
-- **Issuer** (`/issuer`) — build a liabilities book (canonical sample, inline
+- **Issuer** (`/issuer`) - build a liabilities book (canonical sample, inline
   edits, or CSV upload), build the Merkle-sum tree in-browser, generate the
   Groth16 solvency proof with snarkjs, encode it to the Soroban byte layout, and
   submit `submit_attestation`. Shows the real tx hash, ledger, and a Horizon
   confirmation.
-- **Solvency board** (`/board`) — reads `get_attestation()` / `epoch_count()`
+- **Solvency board** (`/board`) - reads `get_attestation()` / `epoch_count()`
   (read-only simulation) and shows total liabilities, reserves, solvency ratio,
-  timestamp, root hash, and a SOLVENT / INSOLVENT verdict.
-- **My inclusion** (`/inclusion`) — a customer enters their own balance; the app
+  timestamp, root hash, reserve-control status, signed non-omission status, and
+  a SOLVENT / INSOLVENT verdict.
+- **Advanced** (`/advanced`) - reads the fixed advanced contract state and shows
+  verified evidence for customer self-registration, `submit_signed_attestation`,
+  risk limits, and same-unit reserve aggregation. Rejection paths are labeled as
+  simulation traps or no-witness cases, not fake tx hashes.
+- **My inclusion** (`/inclusion`) - a customer enters their own balance; the app
   builds a Merkle-sum inclusion proof in-browser and calls `verify_inclusion`
   against the on-chain root, returning true/false. The balance never leaves the
   tab; only the proof does.
@@ -25,14 +30,18 @@ Three views:
 
 | Item | Value |
 |---|---|
-| Contract ID | `CAKOITWQ2HEBEWY6A7ZH7N3YY43VJAYFNTJECV333E5B2ZDYOKYU5IB7` |
+| Contract ID | `CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK` |
 | Network | Stellar testnet, Protocol 27 |
 | RPC | `https://soroban-testnet.stellar.org` |
 | Horizon | `https://horizon-testnet.stellar.org` |
 
-Interface: `submit_attestation(proof: BytesN<256>, public_signals: Vec<BytesN<32>>) -> u32`,
+Base interface: `submit_attestation(proof: BytesN<256>, public_signals: Vec<BytesN<32>>) -> u32`,
 `verify_inclusion(proof, public_signals) -> bool`,
 `get_attestation() -> Option<Attestation>`, `epoch_count() -> u32`.
+
+Advanced reads used by `/advanced`: `registered_key_count`, `registered_keys`,
+`signed_epoch`, `get_risk_attestation`, `reserve_legs`, `aggregate_reserves`,
+and `get_multi_attestation`.
 
 ## Prerequisites
 
@@ -80,7 +89,10 @@ UI field, never use a mainnet key:
 ISSUER_SECRET=<funded testnet secret, e.g. from `stellar keys show zk-deployer`>
 ```
 
-The board and inclusion views need no key (they use read-only simulation).
+The board, advanced, and inclusion views need no key. They use read-only
+simulation. Advanced write paths are shown from verified testnet evidence and
+the reproduction scripts because customer registration and multi-leg control
+require the relevant customer or reserve-holder authorizations.
 
 ## Run
 
@@ -97,27 +109,20 @@ Typecheck:
 $NODE ./node_modules/typescript/bin/tsc --noEmit
 ```
 
-## Verified click-through
+## Advanced evidence shown in the UI
 
-A headless Playwright run drove the full app end-to-end against live testnet:
-
-- Issuer: real in-browser Poseidon tree + real snarkjs Groth16 proving + real
-  submit. Tx
-  `869002f2d874ff0f2c95456f08cc03f947219443a18cfbc6ad2a05b4c8fd290e`
-  (ledger 3383439, stored epoch 2). Confirmed on Horizon `successful: true`.
-- Board: read back the attestation — 184,140 liabilities, 189,140 reserves,
-  102.71% ratio, SOLVENT.
-- Inclusion: `verify_inclusion` returned `true` on-chain for a customer's real
-  balance; a wrong balance produced no proof (the ZK guarantee).
-- Negative-balance forgery: witness generation fails at the `Num2Bits` range
-  check, so no proof and nothing is submitted.
-
-Re-confirm the tx:
-
-```bash
-curl -s https://horizon-testnet.stellar.org/transactions/869002f2d874ff0f2c95456f08cc03f947219443a18cfbc6ad2a05b4c8fd290e \
-  | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['hash'],d['successful'],d['ledger'])"
-```
+- Customer self-registration set: four real `register_customer_key` txs
+  (`ad1de0c...`, `7909650...`, `37adc52...`, `f2ba9d3...`).
+- Honest in-circuit signed solvency: real `submit_signed_attestation` tx
+  `cec46e6cfdba18d6bfefdb61633d017aa6a0be66ff38e90cae231f87ae6ee7ef`.
+- Omission attempt: rejected during Soroban simulation with `Error #10`
+  (`RegisteredSetMismatch`). No ledger tx exists because nothing is stored.
+- Replay attempt: rejected with `Error #14` (`StaleEpoch`).
+- Same-unit reserve aggregation: real `set_reserve_legs` tx
+  `b124a9c3bfde87442a7be394cd567047b5096f062d79334782d2f37f39684cd3`
+  and real `submit_multi_attestation` tx
+  `f8631c7019f91980fc4411868f7832bb815bcf7bff5583f69074a39f0e85ac4a`.
+- Non-1:1 reserve scale: rejected with `Error #13` (`BadReserveLeg`).
 
 ## How the private data stays private
 
@@ -133,7 +138,9 @@ inclusion). The byte encoding (`lib/convert.ts`) matches the on-chain
 - Depth-4 tree (up to 16 accounts), matching the deployed circuits. The issuer
   view reproduces the exact on-chain root when using the canonical sample book.
 - `NOT-YET`: browser wallet signing via Freighter / Stellar Wallets Kit. The
-  issuer flow currently signs with a testnet secret key held in the tab. Reads
+  issuer flow signs with a server-side `ISSUER_SECRET` in `.env.local`. Reads
   need no wallet. Wiring a wallet-kit connector is a drop-in follow-up.
+- Multi-reserve is same-unit only. Non-1:1 scales are deliberately rejected.
+- Risk concentration is per leaf, not per customer.
 - Stack: Next.js App Router, TypeScript, Tailwind v4, `@stellar/stellar-sdk` v16
   (Protocol 23+ meta), `snarkjs`, `circomlibjs`.

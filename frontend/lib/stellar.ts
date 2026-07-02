@@ -25,7 +25,7 @@ import {
 
 export const CONTRACT_ID =
   process.env.NEXT_PUBLIC_CONTRACT_ID ??
-  "CAKOITWQ2HEBEWY6A7ZH7N3YY43VJAYFNTJECV333E5B2ZDYOKYU5IB7";
+  "CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK";
 export const RPC_URL =
   process.env.NEXT_PUBLIC_RPC_URL ?? "https://soroban-testnet.stellar.org";
 export const HORIZON_URL =
@@ -123,6 +123,45 @@ export type Attestation = {
   /** Ledger sequence at which the on-chain balance was read and bound. */
   boundLedger: number;
   timestamp: number;
+  controlProven: boolean;
+  nonOmissionInCircuit: boolean;
+};
+
+export type CustomerKey = {
+  axHex: string;
+  ayHex: string;
+};
+
+export type RiskAttestation = {
+  epoch: number;
+  rootHashHex: string;
+  totalLiabilities: bigint;
+  reserves: bigint;
+  maxConcBps: number;
+  minCollBps: number;
+  reserveHolder: string;
+  reserveToken: string;
+  boundReserves: bigint;
+  boundLedger: number;
+  timestamp: number;
+};
+
+export type ReserveLeg = {
+  holder: string;
+  token: string;
+  scaleNum: bigint;
+  scaleDen: bigint;
+};
+
+export type MultiAttestation = {
+  epoch: number;
+  rootHashHex: string;
+  totalLiabilities: bigint;
+  reserves: bigint;
+  aggregateReserves: bigint;
+  legCount: number;
+  boundLedger: number;
+  timestamp: number;
 };
 
 function beHexToBigInt(hex: string): bigint {
@@ -132,6 +171,10 @@ function bufToHex(buf: Uint8Array): string {
   return Array.from(buf)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+function bytesFieldHex(v: unknown): string {
+  return bufToHex(new Uint8Array(v as ArrayBufferLike));
 }
 
 export async function getAttestation(): Promise<Attestation | null> {
@@ -152,6 +195,113 @@ export async function getAttestation(): Promise<Attestation | null> {
     reserveHolder: String(native.reserve_holder),
     reserveToken: String(native.reserve_token),
     boundReserves: BigInt(native.bound_reserves),
+    boundLedger: Number(native.bound_ledger),
+    timestamp: Number(native.timestamp),
+    controlProven: Boolean(native.control_proven),
+    nonOmissionInCircuit: Boolean(native.non_omission_in_circuit),
+  };
+}
+
+export async function registeredKeyCount(): Promise<number> {
+  const retval = await withRetry(() => simulateRead("registered_key_count"), {
+    label: "registered_key_count",
+  });
+  return Number(scValToNative(retval));
+}
+
+export async function registeredKeys(): Promise<CustomerKey[]> {
+  const retval = await withRetry(() => simulateRead("registered_keys"), {
+    label: "registered_keys",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const native: any = scValToNative(retval);
+  if (native == null) return [];
+  return Array.from(native as unknown[]).map((k) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const key = k as any;
+    return {
+      axHex: bytesFieldHex(key.ax),
+      ayHex: bytesFieldHex(key.ay),
+    };
+  });
+}
+
+export async function signedEpoch(): Promise<number | null> {
+  const retval = await withRetry(() => simulateRead("signed_epoch"), {
+    label: "signed_epoch",
+  });
+  const native = scValToNative(retval);
+  return native == null ? null : Number(native);
+}
+
+export async function getRiskAttestation(): Promise<RiskAttestation | null> {
+  const retval = await withRetry(() => simulateRead("get_risk_attestation"), {
+    label: "get_risk_attestation",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const native: any = scValToNative(retval);
+  if (native == null) return null;
+  const rootHex = bytesFieldHex(native.root_hash);
+  const totalHex = bytesFieldHex(native.total_liabilities);
+  const resHex = bytesFieldHex(native.reserves);
+  return {
+    epoch: Number(native.epoch),
+    rootHashHex: rootHex,
+    totalLiabilities: beHexToBigInt(totalHex),
+    reserves: beHexToBigInt(resHex),
+    maxConcBps: Number(native.max_conc_bps),
+    minCollBps: Number(native.min_coll_bps),
+    reserveHolder: String(native.reserve_holder),
+    reserveToken: String(native.reserve_token),
+    boundReserves: BigInt(native.bound_reserves),
+    boundLedger: Number(native.bound_ledger),
+    timestamp: Number(native.timestamp),
+  };
+}
+
+export async function reserveLegs(): Promise<ReserveLeg[]> {
+  const retval = await withRetry(() => simulateRead("reserve_legs"), {
+    label: "reserve_legs",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const native: any = scValToNative(retval);
+  if (native == null) return [];
+  return Array.from(native as unknown[]).map((l) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const leg = l as any;
+    return {
+      holder: String(leg.holder),
+      token: String(leg.token),
+      scaleNum: BigInt(leg.scale_num),
+      scaleDen: BigInt(leg.scale_den),
+    };
+  });
+}
+
+export async function aggregateReserves(): Promise<bigint> {
+  const retval = await withRetry(() => simulateRead("aggregate_reserves"), {
+    label: "aggregate_reserves",
+  });
+  return BigInt(scValToNative(retval) as bigint);
+}
+
+export async function getMultiAttestation(): Promise<MultiAttestation | null> {
+  const retval = await withRetry(() => simulateRead("get_multi_attestation"), {
+    label: "get_multi_attestation",
+  });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const native: any = scValToNative(retval);
+  if (native == null) return null;
+  const rootHex = bytesFieldHex(native.root_hash);
+  const totalHex = bytesFieldHex(native.total_liabilities);
+  const resHex = bytesFieldHex(native.reserves);
+  return {
+    epoch: Number(native.epoch),
+    rootHashHex: rootHex,
+    totalLiabilities: beHexToBigInt(totalHex),
+    reserves: beHexToBigInt(resHex),
+    aggregateReserves: BigInt(native.aggregate_reserves),
+    legCount: Number(native.leg_count),
     boundLedger: Number(native.bound_ledger),
     timestamp: Number(native.timestamp),
   };
