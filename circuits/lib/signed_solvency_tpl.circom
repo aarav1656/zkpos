@@ -12,18 +12,24 @@ pragma circom 2.2.3;
 //   (A) every leaf in the Merkle-sum tree carries a valid Baby-JubJub EdDSA
 //       signature by its owner over (epoch, balance, nonce)  -> no UNSIGNED /
 //       fabricated leaf can appear in the tree, and
-//   (B) the exact multiset of signer public keys hashes to the PUBLIC input
-//       `pubkeyHash`  -> the tree is built from EXACTLY the committed registered
-//       set of customers, so no registered account can be OMITTED.
+//   (B) each leaf's signer public key (Ax_i, Ay_i) is a PUBLIC input, so the
+//       verifier (the Soroban contract) can check the exact ordered key set the
+//       proof was built over against the on-chain, CUSTOMER-self-registered key
+//       list -> the tree is built from EXACTLY the registered set of customers,
+//       so no registered account can be OMITTED and no unregistered account can
+//       be smuggled in.
 //
-// Given a published `pubkeyHash` (the registered-customer-key commitment), a
-// solvency proof therefore CANNOT be produced that drops a registered account or
-// smuggles in an account nobody signed for. Completeness of liabilities is
-// enforced by the proof, verifiable by anyone against one public value, without
-// per-user vigilance.
+// NON-OMISSION CIRCULARITY FIX (adversarial-audit FIX 1): the earlier design put
+// a single `pubkeyHash = Poseidon(all keys)` as the public input and let the
+// ISSUER publish that hash on-chain under its own authorization. An issuer could
+// therefore publish Poseidon(keys of the subset it wanted) and prove solvency of
+// that subset, omitting a customer. Here the individual keys are public and the
+// contract pins them, position-by-position, against a key list that each customer
+// appended UNDER THEIR OWN require_auth. The issuer never authors the set, so it
+// cannot drop a registered customer without failing the on-chain pin.
 //
 // Public signal order (MUST match the Soroban verifier contract):
-//   [ rootHash, totalLiabilities, reserves, pubkeyHash, epoch ]
+//   [ rootHash, totalLiabilities, reserves, epoch, Ax[0..n-1], Ay[0..n-1] ]
 //
 // Plus the existing solvency guarantees (non-negativity, sum-correctness,
 // totalLiabilities <= reserves) are unchanged.
@@ -45,15 +51,14 @@ template SignedSolvency(depth, balanceBits) {
     signal input rootHash;          // committed Merkle-sum root hash
     signal input totalLiabilities;  // committed total carried in the root
     signal input reserves;          // attested reserve figure
-    signal input pubkeyHash;        // Poseidon(Ax_0,Ay_0,...,Ax_{n-1},Ay_{n-1})
-                                    //   = commitment to the registered key set
     signal input epoch;             // attestation epoch bound into each signature
+    signal input Ax[nLeaves];       // Baby-JubJub public key x of each leaf's
+    signal input Ay[nLeaves];       // signer (PUBLIC: pinned on-chain to the
+                                    //   customer-self-registered ordered key list)
 
     // ---- private witnesses (one entry per leaf/customer) ----
     signal input balances[nLeaves];
     signal input nonces[nLeaves];   // per-user per-epoch nonce (also binds acctCommit)
-    signal input Ax[nLeaves];       // Baby-JubJub public key x
-    signal input Ay[nLeaves];       // Baby-JubJub public key y
     signal input S[nLeaves];        // EdDSA signature scalar
     signal input R8x[nLeaves];      // EdDSA signature R8.x
     signal input R8y[nLeaves];      // EdDSA signature R8.y
@@ -123,14 +128,12 @@ template SignedSolvency(depth, balanceBits) {
     le.in[1] <== reserves;
     le.out === 1;
 
-    // 5. NON-OMISSION: the multiset of signer keys must hash to the PUBLIC
-    //    `pubkeyHash`. Because `pubkeyHash` is a public input pinned to the
-    //    published registered-customer set, the prover cannot substitute, drop,
-    //    or pad the key set: any omission changes this hash and fails the check.
-    component pk = Poseidon(2 * nLeaves);
-    for (var i = 0; i < nLeaves; i++) {
-        pk.inputs[2 * i]     <== Ax[i];
-        pk.inputs[2 * i + 1] <== Ay[i];
-    }
-    pk.out === pubkeyHash;
+    // 5. NON-OMISSION: the signer public keys Ax[i], Ay[i] are PUBLIC inputs.
+    //    The Soroban verifier pins each (Ax[i], Ay[i]) against the on-chain,
+    //    customer-self-registered ordered key list. Because acctCommit_i =
+    //    Poseidon(Ax_i, Ay_i, nonce_i) is bound into leaf i and each leaf is
+    //    signed by (Ax_i, Ay_i), a proof cannot drop a registered customer
+    //    (its key must appear at its position), substitute a different key, or
+    //    add an unregistered one: the on-chain pin rejects any such tree. No
+    //    single issuer-authored commitment is trusted here.
 }

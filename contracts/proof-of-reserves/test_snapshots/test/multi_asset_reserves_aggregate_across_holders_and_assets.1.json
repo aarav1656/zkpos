@@ -101,7 +101,7 @@
                   "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
                 },
                 {
-                  "i128": "50000"
+                  "i128": "100000"
                 }
               ]
             }
@@ -180,7 +180,7 @@
                             "symbol": "scale_num"
                           },
                           "val": {
-                            "i128": "2"
+                            "i128": "1"
                           }
                         },
                         {
@@ -454,6 +454,119 @@
               "key": {
                 "vec": [
                   {
+                    "symbol": "Latest"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "map": [
+                  {
+                    "key": {
+                      "symbol": "bound_ledger"
+                    },
+                    "val": {
+                      "u32": 0
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "bound_reserves"
+                    },
+                    "val": {
+                      "i128": "200000"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "control_proven"
+                    },
+                    "val": {
+                      "bool": true
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "epoch"
+                    },
+                    "val": {
+                      "u32": 0
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "non_omission_in_circuit"
+                    },
+                    "val": {
+                      "bool": false
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "reserve_holder"
+                    },
+                    "val": {
+                      "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "reserve_token"
+                    },
+                    "val": {
+                      "address": "CD3FXVGYSLQFFTW3UH6WFF2OKZH7VERGZJZAMJHTGHBWO4F6URWEJL23"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "reserves"
+                    },
+                    "val": {
+                      "bytes": "000000000000000000000000000000000000000000000000000000000002e2d4"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "root_hash"
+                    },
+                    "val": {
+                      "bytes": "28d91750661fb24465616eb4ef70f381c7863cd970d17f4da840d102264eeff7"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "timestamp"
+                    },
+                    "val": {
+                      "u64": "1700000000"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "total_liabilities"
+                    },
+                    "val": {
+                      "bytes": "000000000000000000000000000000000000000000000000000000000002cf4c"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "key": {
+                "vec": [
+                  {
                     "symbol": "MultiLatest"
                   }
                 ]
@@ -609,7 +722,7 @@
                           "symbol": "scale_num"
                         },
                         "val": {
-                          "i128": "2"
+                          "i128": "1"
                         }
                       },
                       {
@@ -891,7 +1004,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "50000"
+                      "i128": "100000"
                     }
                   },
                   {

@@ -7,21 +7,25 @@ Protocol 25 "X-Ray" verifies natively). Two circuits:
 |---|---|---|
 | `solvency.circom` | The whole liabilities book is non-negative, its Merkle-sum root is correct, and `totalLiabilities <= reserves` — all in zero knowledge. | `[rootHash, totalLiabilities, reserves]` |
 | `inclusion.circom` | One user's balance was counted in the attested root, in zero knowledge. | `[rootHash, leafCommitment]` |
-| `signed_solvency.circom` (UPGRADE 1) | Solvency **plus** every leaf carries a valid in-circuit Baby-JubJub EdDSA signature by its owner **and** the signer-key multiset hashes to `pubkeyHash`. Given a published `pubkeyHash`, the root provably contains EXACTLY the registered customers — **omission/forgery is unprovable**. | `[rootHash, totalLiabilities, reserves, pubkeyHash, epoch]` |
+| `signed_solvency.circom` (UPGRADE 1 + FIX 1) | Solvency **plus** every leaf carries a valid in-circuit Baby-JubJub EdDSA signature by its owner, **and each leaf's signer key `(Ax_i, Ay_i)` is a PUBLIC input** the contract pins against the customer-self-registered key list. Omitting a registered customer yields a valid proof that is **rejected on-chain** (Error #10); forging a signature is unprovable in-circuit. | `[rootHash, totalLiabilities, reserves, epoch, Ax[0..3], Ay[0..3]]` |
 | `signed_inclusion.circom` (UPGRADE 1) | Depth-2 inclusion instance matching the signed demo tree. | `[rootHash, leafCommitment]` |
-| `risk_solvency.circom` (UPGRADE 3) | Solvency **plus** a concentration cap (no account > `maxConcBps`‱ of the book) and a min collateralization (`reserves >= minCollBps`‱ of liabilities), all in zero knowledge. A violating book is unprovable. | `[rootHash, totalLiabilities, reserves, maxConcBps, minCollBps]` |
+| `risk_solvency.circom` (UPGRADE 3) | Solvency **plus** a **per-leaf** concentration cap (no leaf > `maxConcBps`‱ of the book) and a min collateralization (`reserves >= minCollBps`‱ of liabilities), all in zero knowledge. A violating book is unprovable. **FIX 3 honest scope:** the cap is per-LEAF, not per-customer (a whale can split across leaves); per-customer needs FIX 1's keyed leaves merged in (NOT-YET). | `[rootHash, totalLiabilities, reserves, maxConcBps, minCollBps]` |
 
 All are verified end-to-end with real snarkjs Groth16 proofs (see
 [Verified results](#verified-results)). The UPGRADE circuits + their on-chain
 verification and real testnet transactions are documented in
 [`../ADVANCED-STATUS.md`](../ADVANCED-STATUS.md).
 
-> **Non-omission is now enforced IN-CIRCUIT.** `signed_solvency` verifies each
-> customer's signature inside the SNARK and pins the key set to a public
-> `pubkeyHash`, so a solvency proof cannot drop a registered account or invent an
-> unsigned one. The negative tests in `scripts/prove_signed.sh` show the omission
-> and forgery witnesses are unsatisfiable (no proof exists). This supersedes the
-> earlier on-chain-ed25519 / bulletin-board tier.
+> **Non-omission (FIX 1): customer-verifiable, issuer-uncontrollable.**
+> `signed_solvency` verifies each customer's signature inside the SNARK and exposes
+> each leaf's signer key as a PUBLIC input. The contract pins those keys against an
+> on-chain list each customer self-registered under their own authorization
+> (`register_customer_key`), position-by-position. An issuer cannot author the set,
+> so a proof over a set missing a registered customer is **rejected on-chain**
+> (Error #10, demonstrated on testnet). Forgery remains unprovable in-circuit. This
+> supersedes the earlier issuer-published-`pubkeyHash` scheme (which the issuer
+> could author to omit a customer) and the on-chain-ed25519 / bulletin-board tier.
+> Caveat: a malicious single-contributor Groth16 setup could forge proofs.
 
 ---
 
@@ -79,9 +83,9 @@ instantiation to resize the tree (e.g. `Solvency(3,64)` for 8 accounts).
 |---|---:|---:|---|---:|
 | `solvency`  | **20,511** | 3 | 2^15 | ~1 s |
 | `inclusion` | **3,550**  | 2 | 2^15 | <1 s |
-| `signed_solvency` (UP1, depth 2, 4 in-circuit EdDSA sigs) | **43,034** | 5 | **2^16** | 2.29 s |
+| `signed_solvency` (UP1+FIX1, depth 2, 4 in-circuit EdDSA sigs) | ~34,300 | 12 | **2^16** | ~2 s |
 | `signed_inclusion` (UP1, depth 2) | **2,066** | 2 | 2^15 | <1 s |
-| `risk_solvency` (UP3, depth 4, 16 accounts) | **22,094** | 5 | 2^15 | 1.11 s |
+| `risk_solvency` (UP3, depth 4, 16 leaves) | **22,094** | 5 | 2^15 | 1.11 s |
 
 `signed_solvency` needs the larger **2^16** Hermez ptau
 (`powersOfTau28_hez_final_16.ptau`, ~72 MB) because in-circuit Baby-JubJub EdDSA is
@@ -178,8 +182,22 @@ Example (real, from `build/proofs/solvency_public.json`):
 | 0 | `rootHash` | BN254 Fr — must equal the stored attestation root |
 | 1 | `leafCommitment` | BN254 Fr — `Poseidon(acctCommit, balance)` |
 
-`nPublic`: solvency = 3, inclusion = 2. `curve: bn128`, `protocol: groth16`
-(confirmed in `circuit-keys/vk_*.json`).
+### `signed_solvency` (FIX 1) — `public.json` = `[rootHash, totalLiabilities, reserves, epoch, Ax[0..3], Ay[0..3]]`
+
+| Index | Signal | Type / meaning |
+|---|---|---|
+| 0 | `rootHash` | BN254 Fr — signed Merkle-sum root hash |
+| 1 | `totalLiabilities` | BN254 Fr — sum carried in the root |
+| 2 | `reserves` | BN254 Fr — attested reserve figure |
+| 3 | `epoch` | BN254 Fr — freshness epoch (must strictly increase on-chain, FIX 4) |
+| 4..7 | `Ax[0..3]` | BN254 Fr — signer Baby-JubJub public-key x per leaf |
+| 8..11 | `Ay[0..3]` | BN254 Fr — signer Baby-JubJub public-key y per leaf |
+
+The contract (`submit_signed_attestation`) pins `Ax[i] = signal 4+i` and
+`Ay[i] = signal 8+i` against the customer-self-registered ordered key list.
+
+`nPublic`: solvency = 3, inclusion = 2, signed_solvency = 12, risk_solvency = 5.
+`curve: bn128`, `protocol: groth16` (confirmed in `circuit-keys/vk_*.json`).
 
 ---
 

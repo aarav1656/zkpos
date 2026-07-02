@@ -66,15 +66,18 @@ cp ../circuit-keys/inclusion_final.zkey  public/circuits/inclusion_final.zkey
 ## Issuer signing key
 
 Submitting an attestation is a real transaction and must be signed by a funded
-testnet account. Provide the secret key one of two ways (never hardcode it, never
-use a mainnet key):
+testnet account. The signing key is held **server-side only** and NEVER reaches
+the browser bundle: the `/api/submit-attestation` route handler reads
+`ISSUER_SECRET` from `frontend/.env.local` and signs there. The browser only
+computes the proof and posts the proof + public signals to that route.
 
-1. Paste it into the "Issuer signing key" field on `/issuer` (kept in the tab's
-   memory only), **or**
-2. Prefill it via an environment variable read at build/runtime:
+Put the secret in `frontend/.env.local` (gitignored, non-`NEXT_PUBLIC_` so it is
+never inlined into the client bundle). Never hardcode it, never paste it into a
+UI field, never use a mainnet key:
 
 ```bash
-export NEXT_PUBLIC_ISSUER_SECRET=$(/opt/homebrew/bin/stellar keys show zk-deployer | head -1)
+# frontend/.env.local
+ISSUER_SECRET=<funded testnet secret, e.g. from `stellar keys show zk-deployer`>
 ```
 
 The board and inclusion views need no key (they use read-only simulation).
@@ -82,7 +85,7 @@ The board and inclusion views need no key (they use read-only simulation).
 ## Run
 
 ```bash
-export NEXT_PUBLIC_ISSUER_SECRET=$(/opt/homebrew/bin/stellar keys show zk-deployer | head -1)
+# put ISSUER_SECRET in frontend/.env.local first (see above)
 export PATH=/Users/kamal/.nvm/versions/node/v23.10.0/bin:$PATH
 node ./node_modules/next/dist/bin/next dev -p 3007
 # open http://localhost:3007

@@ -7,10 +7,18 @@ pragma circom 2.2.3;
 // just R >= L. On top of the three base solvency guarantees, this template also
 // proves, all in-circuit:
 //
-//   (4) CONCENTRATION CAP: no single customer balance exceeds `maxConcBps`
+//   (4) CONCENTRATION CAP: no single LEAF balance exceeds `maxConcBps`
 //       basis-points of total liabilities. Prevents a book whose "solvency" is
-//       actually one whale (a run-risk / wrong-way-risk red flag).
+//       actually one whale leaf (a run-risk / wrong-way-risk red flag).
 //         forall i:  balance_i * 10000 <= maxConcBps * totalLiabilities
+//
+//       HONEST SCOPE (adversarial-audit FIX 3): this cap is PER-LEAF, not
+//       per-customer. `acctCommit[i]` is unconstrained and leaves are not bound
+//       to registered customer keys, so a whale can SPLIT its balance across
+//       several leaves to evade the cap. A sound per-CUSTOMER cap requires the
+//       signed-solvency circuit's keyed leaves (FIX 1) — one keyed leaf per
+//       registered customer, keys pinned on-chain — merged into this circuit, or
+//       balances aggregated per key before the test. That merge is NOT-YET.
 //
 //   (5) MIN COLLATERALIZATION: reserves are at least `minCollBps` basis-points
 //       of total liabilities (an over-collateralization buffer beyond R>=L).
@@ -35,7 +43,7 @@ template RiskSolvency(depth, balanceBits) {
     signal input rootHash;
     signal input totalLiabilities;
     signal input reserves;
-    signal input maxConcBps;   // e.g. 4000 = no account > 40% of the book
+    signal input maxConcBps;   // e.g. 4000 = no LEAF > 40% of the book (per-leaf; see FIX 3)
     signal input minCollBps;   // e.g. 10500 = reserves >= 105% of liabilities
 
     // ---- private witnesses ----

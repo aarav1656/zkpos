@@ -219,32 +219,39 @@ the unit test is the precise auth-gate evidence.
 | The reserve holder **controls** the reserve account | **Signature-proven** (`require_auth`, per-invocation ed25519 challenge) — UPGRADE 2 |
 | Each registered leaf was authorized by its owner; issuer cannot fabricate or downgrade a leaf | **Signature-proven** (on-chain `ed25519_verify`) — UPGRADE 1 |
 | An omitted user can prove they should have been counted | **Signature-proven + detectable** (weaker tier, on-chain ed25519), conditional on the bulletin-board assumption — UPGRADE 1 (original) |
-| Full prevention of omission (root provably contains exactly the registered set) | **✅ NOW ZK-PROVEN IN-CIRCUIT** — Baby-JubJub EdDSA verified inside the SNARK + signer-key multiset pinned to a published `pubkeyHash`. Omitting or forging any account is UNPROVABLE. Reduces to a one-time registration check, not per-epoch vigilance. See `ADVANCED-STATUS.md` UPGRADE 1. |
-| In-circuit signature binding (root cryptographically contains only signed leaves) | **✅ DONE** — `circuits/signed_solvency.circom` (43,034 constraints, 2^16 ptau), verified on-chain via `submit_signed_attestation`. |
-| Reserves across multiple holders / assets | **✅ DONE** — `ReserveLeg` legs + `submit_multi_attestation`, aggregate of live scaled balances, control of every leg. See `ADVANCED-STATUS.md` UPGRADE 2. |
-| Portfolio risk limits (concentration cap, min collateralization) | **✅ ZK-PROVEN** — `circuits/risk_solvency.circom` + `submit_risk_attestation`; a concentrated/under-collateralized book is UNPROVABLE. See `ADVANCED-STATUS.md` UPGRADE 3. |
+| Full prevention of omission (root provably contains exactly the registered set) | **✅ ENFORCED ON-CHAIN (FIX 1)** — each leaf's signer key is a PUBLIC input; the contract pins it against the CUSTOMER-self-registered key list (`register_customer_key`, customer-authorized). An issuer cannot author the set, so an attestation missing a registered customer is rejected on-chain (Error #10). Caveat: a malicious single-contributor setup could forge. See `ADVANCED-STATUS.md` FIX 1. |
+| In-circuit signature binding (root cryptographically contains only signed leaves) | **✅ DONE** — `circuits/signed_solvency.circom` (~34k constraints, 2^16 ptau, 12 public signals), verified on-chain via `submit_signed_attestation`. |
+| Reserves across multiple holders / assets | **✅ MULTI-HOLDER, SAME-UNIT (FIX 2)** — `ReserveLeg` legs + `submit_multi_attestation`, aggregate of live 1:1 balances, control of every leg. Non-1:1 (issuer-set price) is rejected (#13); cross-asset needs a Reflector oracle (NOT-YET). See `ADVANCED-STATUS.md` FIX 2. |
+| Portfolio risk limits (concentration cap, min collateralization) | **✅ ZK-PROVEN (per-LEAF, FIX 3)** — `circuits/risk_solvency.circom` + `submit_risk_attestation`; a leaf-concentrated/under-collateralized book is UNPROVABLE. Honest scope: concentration is per-leaf, not per-customer. See `ADVANCED-STATUS.md` FIX 3. |
+| Freshness / replay resistance | **✅ DONE (FIX 4)** — `submit_signed_attestation` binds the circuit epoch to a strictly-increasing on-chain counter; a stale proof is rejected (#14). |
 | Reserves across other chains | **NOT-YET** (Stellar-only today) |
 | Holder = segregated, unencumbered custody | **NOT-YET** (control ≠ segregation) |
 | Production trusted setup | **NOT-YET** (Groth16 phase-2 is single-contributor; phase-1 is the public Hermez ptau) |
 
 ### Status update — the NOT-YET items below are now DONE (see `ADVANCED-STATUS.md`)
 
-- **In-circuit signature (strongest non-omission) — ✅ DONE.** Each customer's
-  Baby-JubJub EdDSA signature is now verified *inside* the SNARK
-  (`circuits/signed_solvency.circom`, 43,034 constraints, 2^16 Hermez ptau), and
-  the signer-key multiset is pinned to a published `pubkeyHash`. The root provably
-  contains exactly the registered set: omitting or forging any account is
-  UNPROVABLE (witness unsatisfiable). Verified on-chain via
-  `submit_signed_attestation`. This supersedes the bulletin-board tier below.
+- **In-circuit signature + on-chain key pin (non-omission, FIX 1) — ✅ DONE.** Each
+  customer's Baby-JubJub EdDSA signature is verified *inside* the SNARK
+  (`circuits/signed_solvency.circom`, ~34k constraints, 2^16 Hermez ptau), and each
+  leaf's signer key is a PUBLIC input the contract pins against the CUSTOMER-self-
+  registered ordered key list (`register_customer_key`, customer-authorized). The
+  issuer never authors the set, so an attestation missing a registered customer is
+  rejected on-chain (Error #10). Demonstrated on testnet (honest passes; omission
+  rejected #10). Caveat: a malicious single-contributor Groth16 setup could forge.
 - **Bulletin-board vigilance — superseded.** The on-chain-ed25519 scheme (retained
-  as the weaker tier) needed per-epoch user checks. The in-circuit scheme reduces
-  the assumption to a one-time registration check against a published commitment.
-- **Multi-holder / multi-asset reserves — ✅ DONE.** `ReserveLeg` legs +
-  `submit_multi_attestation` aggregate live scaled balances across multiple
-  accounts/assets, requiring control of every leg. Cross-chain remains future work.
-- **Portfolio risk limits — ✅ DONE (UPGRADE 3).** Concentration cap + min
-  collateralization proven in `circuits/risk_solvency.circom`; a violating book is
-  unprovable. Verified on-chain via `submit_risk_attestation`.
+  as the weaker tier) needed per-epoch user checks. FIX 1 reduces the assumption to a
+  one-time customer self-registration against an issuer-uncontrollable on-chain list.
+- **Multi-holder, same-unit reserves — ✅ DONE (FIX 2).** `ReserveLeg` legs +
+  `submit_multi_attestation` aggregate live 1:1 balances across multiple controlled
+  accounts, requiring control of every leg. Non-1:1 (issuer-set price) is rejected
+  (#13). Cross-asset (oracle-priced) and cross-chain remain future work.
+- **Portfolio risk limits — ✅ DONE, per-LEAF (FIX 3).** Per-leaf concentration cap +
+  min collateralization proven in `circuits/risk_solvency.circom`; a violating book is
+  unprovable. Honest scope: concentration is per-leaf, not per-customer (whale-split
+  evadable) — per-customer needs FIX 1's keyed leaves merged in (NOT-YET).
+- **Freshness / replay — ✅ DONE (FIX 4).** `submit_signed_attestation` binds the
+  circuit epoch to a strictly-increasing on-chain counter; a replayed stale proof is
+  rejected (#14).
 - **Trusted setup — still NOT-YET.** Single-contributor phase-2; a production
   deployment needs a multi-party ceremony (see `circuits/README.md`).
 
