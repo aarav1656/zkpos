@@ -481,11 +481,11 @@ fn in_circuit_signed_solvency_tampered_proof_is_rejected() {
     client.submit_signed_attestation(&proof, &signals); // must panic (InvalidSolvencyProof)
 }
 
-/// FIX 4 freshness: replaying the SAME signed proof (same circuit epoch) after it
-/// was accepted is rejected with `StaleEpoch` (#14). A stale proof cannot be reused
-/// to re-show old liabilities.
+/// FIX 4 freshness: replaying the SAME signed proof/root after it was accepted
+/// is rejected before storage. The root-replay guard fires even before the
+/// circuit-epoch check, so stale roots cannot be re-shown as fresh liabilities.
 #[test]
-#[should_panic(expected = "Error(Contract, #14)")]
+#[should_panic(expected = "Error(Contract, #17)")]
 fn in_circuit_stale_epoch_replay_is_rejected() {
     let env = Env::default();
     let (client, _h) = setup(&env, SIGNED_RESERVES);
@@ -547,36 +547,34 @@ fn new_token(env: &Env, holder: &Address, amount: i128) -> Address {
 }
 
 /// The single ZK-declared reserves figure (189140) is backed by the AGGREGATE of
-/// TWO SAME-UNIT reserve legs across TWO holders (FIX 2: 1:1 only, no issuer-set
-/// price). Leg A: holder_a, token_a, 100000. Leg B: holder_b, token_b, 100000.
-/// Aggregate = 100000 + 100000 = 200000 >= 189140. Both holders authorize.
+/// TWO SAME-TOKEN reserve legs across TWO holders. This closes the arbitrary-token
+/// inflation bug: multi-reserve means multi-holder same-token, not issuer-priced
+/// multi-asset.
 #[test]
-fn multi_asset_reserves_aggregate_across_holders_and_assets() {
+fn multi_holder_same_token_reserves_aggregate_across_holders() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(1_700_000_000);
 
-    // Deploy a base instance (its constructor holder is the governance signer).
     let sac_admin = Address::generate(&env);
     let base_sac = env.register_stellar_asset_contract_v2(sac_admin);
+    let reserve_token = base_sac.address();
     let gov = Address::generate(&env);
-    let id = env.register(ProofOfReserves, (gov.clone(), base_sac.address()));
+    let id = env.register(ProofOfReserves, (gov.clone(), reserve_token.clone()));
     let client = ProofOfReservesClient::new(&env, &id);
 
-    // Two independent reserve legs (different holders, different tokens, scales).
     let holder_a = Address::generate(&env);
     let holder_b = Address::generate(&env);
-    let token_a = new_token(&env, &holder_a, 100_000);
-    let token_b = new_token(&env, &holder_b, 100_000);
+    StellarAssetClient::new(&env, &reserve_token).mint(&holder_a, &100_000);
+    StellarAssetClient::new(&env, &reserve_token).mint(&holder_b, &100_000);
 
     let legs = vec![
         &env,
-        ReserveLeg { holder: holder_a.clone(), token: token_a, scale_num: 1, scale_den: 1 },
-        ReserveLeg { holder: holder_b.clone(), token: token_b, scale_num: 1, scale_den: 1 },
+        ReserveLeg { holder: holder_a.clone(), token: reserve_token.clone(), scale_num: 1, scale_den: 1 },
+        ReserveLeg { holder: holder_b.clone(), token: reserve_token.clone(), scale_num: 1, scale_den: 1 },
     ];
     client.set_reserve_legs(&legs);
 
-    // aggregate = 100000 + 100000 = 200000 (same-unit 1:1).
     assert_eq!(client.aggregate_reserves(), 200_000);
 
     let proof = BytesN::from_array(&env, &fx::SOLVENCY_PROOF);
@@ -590,26 +588,27 @@ fn multi_asset_reserves_aggregate_across_holders_and_assets() {
     assert_eq!(att.reserves, BytesN::from_array(&env, &fx::SOLVENCY_PUBLIC[2]));
 }
 
-/// If the summed scaled balances fall BELOW the declared reserves, the multi
+/// If the summed same-token balances fall BELOW the declared reserves, the multi
 /// attestation is rejected (`ReserveUnbacked`, #5): the aggregate does not cover
 /// the ZK-declared reserves.
 #[test]
 #[should_panic(expected = "Error(Contract, #5)")]
-fn multi_asset_reserves_rejected_when_aggregate_below_declared() {
+fn multi_holder_same_token_reserves_rejected_when_aggregate_below_declared() {
     let env = Env::default();
     env.mock_all_auths();
 
     let sac_admin = Address::generate(&env);
     let base_sac = env.register_stellar_asset_contract_v2(sac_admin);
+    let reserve_token = base_sac.address();
     let gov = Address::generate(&env);
-    let id = env.register(ProofOfReserves, (gov.clone(), base_sac.address()));
+    let id = env.register(ProofOfReserves, (gov.clone(), reserve_token.clone()));
     let client = ProofOfReservesClient::new(&env, &id);
 
     let holder_a = Address::generate(&env);
-    let token_a = new_token(&env, &holder_a, 100_000); // only 100000 < 189140
+    StellarAssetClient::new(&env, &reserve_token).mint(&holder_a, &100_000); // only 100000 < 189140
     let legs = vec![
         &env,
-        ReserveLeg { holder: holder_a, token: token_a, scale_num: 1, scale_den: 1 },
+        ReserveLeg { holder: holder_a, token: reserve_token, scale_num: 1, scale_den: 1 },
     ];
     client.set_reserve_legs(&legs);
 
@@ -654,6 +653,30 @@ fn multi_asset_reserves_require_control_of_every_leg() {
 /// FIX 2: a non-1:1 scale (an issuer-set price) is rejected by `set_reserve_legs`
 /// with `BadReserveLeg` (#13). Only same-unit aggregation is allowed; an issuer
 /// cannot mint a worthless token and scale it up to fake backing.
+
+/// FIX 2b: even 1:1 reserve legs must use the constructor-bound reserve token.
+/// A worthless arbitrary SAC cannot be counted at face value as reserves.
+#[test]
+#[should_panic(expected = "Error(Contract, #22)")]
+fn arbitrary_token_reserve_leg_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let sac_admin = Address::generate(&env);
+    let base_sac = env.register_stellar_asset_contract_v2(sac_admin);
+    let gov = Address::generate(&env);
+    let id = env.register(ProofOfReserves, (gov.clone(), base_sac.address()));
+    let client = ProofOfReservesClient::new(&env, &id);
+
+    let holder = Address::generate(&env);
+    let fake_token = new_token(&env, &holder, 1_000_000);
+    let legs = vec![
+        &env,
+        ReserveLeg { holder, token: fake_token, scale_num: 1, scale_den: 1 },
+    ];
+    client.set_reserve_legs(&legs); // must panic #22
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #13)")]
 fn non_unit_scale_reserve_leg_is_rejected() {

@@ -474,6 +474,14 @@
                         "val": {
                           "bytes": "0ec824be455f1a72fedcfb76dc42293d3701a5f0a0a40cab586b44c1c47a495e"
                         }
+                      },
+                      {
+                        "key": {
+                          "symbol": "customer"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
+                        }
                       }
                     ]
                   },
@@ -493,6 +501,14 @@
                         },
                         "val": {
                           "bytes": "2cf738645d15886a2853852770b48f28891872f514a41c37e030c96c0df68401"
+                        }
+                      },
+                      {
+                        "key": {
+                          "symbol": "customer"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
                         }
                       }
                     ]
@@ -514,6 +530,14 @@
                         "val": {
                           "bytes": "14c4764fa1854e2c086561c4beb7075bb79f55bcf692acfa42cb2b0a28294082"
                         }
+                      },
+                      {
+                        "key": {
+                          "symbol": "customer"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                        }
                       }
                     ]
                   },
@@ -534,10 +558,45 @@
                         "val": {
                           "bytes": "07582d1c7640551d8b20ac45aa3e787c1302384e7ed3992ff083bd3927592e53"
                         }
+                      },
+                      {
+                        "key": {
+                          "symbol": "customer"
+                        },
+                        "val": {
+                          "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5"
+                        }
                       }
                     ]
                   }
                 ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "SeenRoot"
+                  },
+                  {
+                    "bytes": "048d7f2c42962fe1c93708b98ce7085b75f7160ce7b1bdf6658a92fdde26d8b2"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "bool": true
               }
             }
           },

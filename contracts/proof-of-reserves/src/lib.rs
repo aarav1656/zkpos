@@ -247,6 +247,8 @@ pub struct SignedRegistry {
 #[contracttype]
 #[derive(Clone, PartialEq)]
 pub struct CustomerKey {
+    /// Stellar account that authorized this Baby-JubJub key slot.
+    pub customer: Address,
     /// Baby-JubJub public key x, 32-byte big-endian BN254 field element.
     pub ax: BytesN<32>,
     /// Baby-JubJub public key y.
@@ -278,6 +280,10 @@ enum DataKey {
     ReserveLegs,
     /// Latest multi-asset/multi-holder attestation (UPGRADE 2).
     MultiLatest,
+    /// Root hashes already accepted by any attestation path. Prevents replaying
+    /// an old proof/root as a fresh attestation when the circuit has no epoch
+    /// public input (fast freshness hardening for base/risk/multi).
+    SeenRoot(BytesN<32>),
 }
 
 /// Contract-level errors.
@@ -326,6 +332,21 @@ pub enum Error {
     /// Aggregating multi-asset reserve legs overflowed i128 (FIX 5: explicit,
     /// never a silent saturating fallback).
     ReserveOverflow = 15,
+    /// A root hash was already accepted by any attestation path. Prevents stale
+    /// base/risk/multi proofs from being replayed as fresh Latest roots.
+    RootAlreadyAttested = 17,
+    /// The fixed signed-solvency demo circuit has exactly four leaf slots; a
+    /// fifth registration would brick future signed attestations.
+    RegisteredSetFull = 18,
+    /// The same Stellar customer tried to register a second Baby-JubJub key.
+    CustomerAlreadyRegistered = 19,
+    /// A base/risk/multi attestation attempted to overwrite a stronger signed
+    /// non-omission Latest root.
+    WeakAttestationDowngrade = 20,
+    /// Risk proof public policy parameters are weaker than contract policy.
+    RiskPolicyTooWeak = 21,
+    /// A reserve leg used a different token than the constructor-bound reserve token.
+    BadReserveToken = 22,
     /// A Groth16 public signal was not a canonical BN254 field element (`>= r`),
     /// so it could alias a canonical value via silent mod-reduction (FIX 5 / M3).
     NonCanonicalSignal = 16,
@@ -512,6 +533,9 @@ impl ProofOfReserves {
         let total_liabilities = public_signals.get_unchecked(1);
         let reserves = public_signals.get_unchecked(2);
 
+        reject_seen_root(&env, &root_hash);
+        reject_weak_downgrade(&env);
+
         // Defense in depth: the circuit already enforces total <= reserves, but
         // reject on-chain too so a stored attestation always means "solvent".
         if !ge_be(&reserves, &total_liabilities) {
@@ -570,6 +594,7 @@ impl ProofOfReserves {
         };
 
         store.set(&DataKey::Latest, &attestation);
+        mark_root_seen(&env, &root_hash);
         store.set(&DataKey::Epoch, &(epoch + 1));
 
         env.events().publish(
@@ -798,14 +823,23 @@ impl ProofOfReserves {
         let store = env.storage().persistent();
         let mut keys: Vec<CustomerKey> = store.get(&DataKey::RegisteredKeys).unwrap_or(Vec::new(&env));
 
-        // Idempotent: skip if this exact key is already registered.
+        // Idempotent: skip if this exact key is already registered. A customer
+        // may not register a second distinct key, and the fixed depth-2 circuit
+        // has exactly four slots, so a fifth registration is rejected instead of
+        // bricking future signed attestations.
         for k in keys.iter() {
             if k.ax == ax && k.ay == ay {
                 return keys.len();
             }
+            if k.customer == customer {
+                panic_with_error!(&env, Error::CustomerAlreadyRegistered);
+            }
+        }
+        if keys.len() >= SIGNED_SOLVENCY_LEAVES {
+            panic_with_error!(&env, Error::RegisteredSetFull);
         }
 
-        keys.push_back(CustomerKey { ax: ax.clone(), ay: ay.clone() });
+        keys.push_back(CustomerKey { customer: customer.clone(), ax: ax.clone(), ay: ay.clone() });
         store.set(&DataKey::RegisteredKeys, &keys);
 
         let count = keys.len();
@@ -906,6 +940,8 @@ impl ProofOfReserves {
         let circuit_epoch = public_signals.get_unchecked(3);
         // Public layout: Ax[i] = signal 4+i, Ay[i] = signal 4+N+i.
 
+        reject_seen_root(&env, &root_hash);
+
         // NON-OMISSION PIN (FIX 1): the proof's public signer keys must equal the
         // customer-self-registered ordered key list, position-by-position. The
         // list must be fully registered (one key per leaf).
@@ -988,6 +1024,7 @@ impl ProofOfReserves {
         };
 
         store.set(&DataKey::Latest, &attestation);
+        mark_root_seen(&env, &root_hash);
         store.set(&DataKey::Epoch, &(epoch + 1));
         // Advance the freshness counter (FIX 4): future signed attestations must
         // carry a strictly greater circuit epoch.
@@ -1036,6 +1073,12 @@ impl ProofOfReserves {
         let reserves = public_signals.get_unchecked(2);
         let max_conc_bps = be32_to_u32(&public_signals.get_unchecked(3));
         let min_coll_bps = be32_to_u32(&public_signals.get_unchecked(4));
+
+        reject_seen_root(&env, &root_hash);
+        reject_weak_downgrade(&env);
+        if max_conc_bps > 4000 || min_coll_bps < 10500 {
+            panic_with_error!(&env, Error::RiskPolicyTooWeak);
+        }
 
         if !ge_be(&reserves, &total_liabilities) {
             panic_with_error!(&env, Error::Insolvent);
@@ -1093,6 +1136,7 @@ impl ProofOfReserves {
                 non_omission_in_circuit: false,
             },
         );
+        mark_root_seen(&env, &root_hash);
         store.set(&DataKey::Epoch, &(epoch + 1));
 
         env.events().publish(
@@ -1125,16 +1169,22 @@ impl ProofOfReserves {
         if legs.is_empty() {
             panic_with_error!(&env, Error::NoReserveLegs);
         }
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
         for leg in legs.iter() {
             // Same-unit only: reject any non-1:1 (issuer-set price) scale.
             if leg.scale_num <= 0 || leg.scale_den <= 0 || leg.scale_num != leg.scale_den {
                 panic_with_error!(&env, Error::BadReserveLeg);
             }
+            // Same-unit also means SAME TOKEN as the constructor-bound reserve
+            // denomination. Otherwise an issuer can mint a worthless SAC and
+            // count it 1:1 as reserves.
+            if leg.token != config.reserve_token {
+                panic_with_error!(&env, Error::BadReserveToken);
+            }
         }
-        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
-            Some(c) => c,
-            None => panic_with_error!(&env, Error::NotConfigured),
-        };
         config.reserve_holder.require_auth();
         env.storage().persistent().set(&DataKey::ReserveLegs, &legs);
         env.events().publish(
@@ -1203,6 +1253,9 @@ impl ProofOfReserves {
         let total_liabilities = public_signals.get_unchecked(1);
         let reserves = public_signals.get_unchecked(2);
 
+        reject_seen_root(&env, &root_hash);
+        reject_weak_downgrade(&env);
+
         if !ge_be(&reserves, &total_liabilities) {
             panic_with_error!(&env, Error::Insolvent);
         }
@@ -1270,6 +1323,7 @@ impl ProofOfReserves {
                 },
             );
         }
+        mark_root_seen(&env, &root_hash);
         store.set(&DataKey::Epoch, &(epoch + 1));
 
         env.events().publish(
@@ -1282,6 +1336,35 @@ impl ProofOfReserves {
     /// The latest multi-asset/multi-holder attestation, if any (UPGRADE 2).
     pub fn get_multi_attestation(env: Env) -> Option<MultiAttestation> {
         env.storage().persistent().get(&DataKey::MultiLatest)
+    }
+}
+
+fn reject_seen_root(env: &Env, root_hash: &BytesN<32>) {
+    if env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::SeenRoot(root_hash.clone()))
+        .unwrap_or(false)
+    {
+        panic_with_error!(env, Error::RootAlreadyAttested);
+    }
+}
+
+fn mark_root_seen(env: &Env, root_hash: &BytesN<32>) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::SeenRoot(root_hash.clone()), &true);
+}
+
+fn reject_weak_downgrade(env: &Env) {
+    if let Some(latest) = env
+        .storage()
+        .persistent()
+        .get::<_, Attestation>(&DataKey::Latest)
+    {
+        if latest.non_omission_in_circuit {
+            panic_with_error!(env, Error::WeakAttestationDowngrade);
+        }
     }
 }
 

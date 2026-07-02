@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { WalletButton } from "@/components/WalletButton";
 
 const LINKS = [
   { href: "/", label: "Overview" },
@@ -50,6 +51,7 @@ export function Nav() {
             );
           })}
         </nav>
+        <WalletButton />
       </div>
     </header>
   );

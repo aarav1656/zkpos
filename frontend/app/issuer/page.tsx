@@ -18,8 +18,12 @@ import {
 } from "@/lib/stellar";
 import { loadSampleBook, parseCsv, persistAttestedBook } from "@/lib/book";
 import { fmtUnits, shortHex } from "@/lib/format";
+import { currentWalletAddress } from "@/lib/wallet";
+import { submitAttestationWithWallet } from "@/lib/walletSubmit";
 
 type Step = { label: string; state: "pending" | "active" | "done" | "error" };
+const RESERVE_HOLDER = "GBKY7FXTESEV6ON5FGMKOIB57OFFAXQT2BMBE2KEHYQPRAT4JQASNUJC";
+
 const STEP_LABELS = [
   "Build Merkle-sum tree (Poseidon / BN254)",
   "Generate Groth16 solvency proof in-browser",
@@ -50,7 +54,15 @@ export default function IssuerPage() {
     STEP_LABELS.map((label) => ({ label, state: "pending" })),
   );
   const [outcome, setOutcome] = useState<Outcome>({ k: "idle" });
+  const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setWalletAddress(currentWalletAddress());
+    const onWallet = () => setWalletAddress(currentWalletAddress());
+    window.addEventListener("por-wallet-changed", onWallet);
+    return () => window.removeEventListener("por-wallet-changed", onWallet);
+  }, []);
 
   useEffect(() => {
     loadSampleBook()
@@ -70,6 +82,7 @@ export default function IssuerPage() {
     [accounts],
   );
   const running = outcome.k === "running";
+  const walletCanSign = walletAddress === RESERVE_HOLDER;
 
   function setStep(i: number, state: Step["state"]) {
     setSteps((prev) => prev.map((s, j) => (j === i ? { ...s, state } : s)));
@@ -151,7 +164,10 @@ export default function IssuerPage() {
       const rootHex = proof.publicSignals[0]
         ? BigInt(proof.publicSignals[0]).toString(16).padStart(64, "0")
         : "";
-      const res = await submitAttestation(proof.proofBytes, proof.signalBytes);
+      const signer = currentWalletAddress();
+      const res = signer === RESERVE_HOLDER
+        ? await submitAttestationWithWallet(signer, proof.proofBytes, proof.signalBytes)
+        : await submitAttestation(proof.proofBytes, proof.signalBytes);
       setStep(3, "done");
 
       // 5. receipt already awaited inside submitAttestation
@@ -308,15 +324,20 @@ export default function IssuerPage() {
 
           <div className="flex flex-col gap-2 rounded-lg border border-[var(--color-line)] bg-white/[0.02] px-3 py-2.5">
             <Label>Signing</Label>
-            <p className="text-xs leading-relaxed text-[var(--color-faint)]">
-              The proof is generated here in your browser. The final
+            <p className="text-xs leading-relaxed text-[var(--color-muted)]">
+              The proof is generated here in your browser. If the connected
+              wallet is the reserve holder, the final
               <span className="text-[var(--color-muted)]"> submit_attestation </span>
-              is signed and broadcast by a server-only route
-              (<span className="tnum">/api/submit-attestation</span>) using the
-              issuer key from <span className="tnum">.env.local</span>. No signing
-              secret is ever shipped to the browser. Freighter / Stellar Wallets
-              Kit is a drop-in replacement for the signer.
+              is prepared in this tab and signed by Freighter or another Stellar
+              wallet. If no reserve-holder wallet is connected, the app uses the
+              labeled server demo signer as a fallback for local demos.
             </p>
+          </div>
+
+          <div className="rounded-lg border border-[var(--color-line)] bg-white/[0.02] p-3 text-xs leading-relaxed text-[var(--color-muted)]">
+            <span className="font-medium text-[var(--color-fg)]">Wallet signing mode:</span>{" "}
+            Connect the reserve-holder wallet to sign with Freighter or Wallets Kit.
+            Reserve holder: <span className="tnum text-[var(--color-gold-bright)]">{shortHex(RESERVE_HOLDER, 6, 6)}</span>. Any other wallet can inspect the proof but cannot authorize the reserve-backed write.
           </div>
 
           <Button onClick={() => void run()} disabled={running} className="w-full">
@@ -325,7 +346,7 @@ export default function IssuerPage() {
                 <Spinner /> Proving &amp; submitting…
               </>
             ) : (
-              "Generate proof & submit attestation"
+              walletCanSign ? "Generate proof & submit with wallet" : "Generate proof & submit with server fallback"
             )}
           </Button>
 
