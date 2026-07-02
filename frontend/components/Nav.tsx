@@ -9,6 +9,7 @@ const LINKS = [
   { href: "/issuer", label: "Issuer" },
   { href: "/board", label: "Solvency Board" },
   { href: "/advanced", label: "Advanced" },
+  { href: "/badge", label: "Badge" },
   { href: "/inclusion", label: "My Inclusion" },
 ];
 
