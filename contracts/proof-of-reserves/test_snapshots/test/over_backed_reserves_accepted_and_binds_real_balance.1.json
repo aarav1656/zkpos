@@ -250,6 +250,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "non_omission_in_circuit"
+                    },
+                    "val": {
+                      "bool": false
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "reserve_holder"
                     },
                     "val": {
