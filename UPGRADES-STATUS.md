@@ -218,28 +218,35 @@ the unit test is the precise auth-gate evidence.
 | `reserves ≤ balance(reserve_holder, token)` (real, live balance) | **On-chain-bound** (cross-contract read at attestation ledger) |
 | The reserve holder **controls** the reserve account | **Signature-proven** (`require_auth`, per-invocation ed25519 challenge) — UPGRADE 2 |
 | Each registered leaf was authorized by its owner; issuer cannot fabricate or downgrade a leaf | **Signature-proven** (on-chain `ed25519_verify`) — UPGRADE 1 |
-| An omitted user can prove they should have been counted | **Signature-proven + detectable**, conditional on the **bulletin-board assumption** (user keeps their signed claim and checks each epoch) — UPGRADE 1 |
-| Full unilateral prevention of omission | **NOT-YET / fundamentally requires user participation** |
-| In-circuit signature binding (root cryptographically contains only signed leaves) | **NOT-YET** (needs Baby-Jubjub EdDSA in-circuit + larger trusted setup) |
-| Reserves across multiple holders / assets / other chains | **NOT-YET** (single holder + single token bound today) |
+| An omitted user can prove they should have been counted | **Signature-proven + detectable** (weaker tier, on-chain ed25519), conditional on the bulletin-board assumption — UPGRADE 1 (original) |
+| Full prevention of omission (root provably contains exactly the registered set) | **✅ NOW ZK-PROVEN IN-CIRCUIT** — Baby-JubJub EdDSA verified inside the SNARK + signer-key multiset pinned to a published `pubkeyHash`. Omitting or forging any account is UNPROVABLE. Reduces to a one-time registration check, not per-epoch vigilance. See `ADVANCED-STATUS.md` UPGRADE 1. |
+| In-circuit signature binding (root cryptographically contains only signed leaves) | **✅ DONE** — `circuits/signed_solvency.circom` (43,034 constraints, 2^16 ptau), verified on-chain via `submit_signed_attestation`. |
+| Reserves across multiple holders / assets | **✅ DONE** — `ReserveLeg` legs + `submit_multi_attestation`, aggregate of live scaled balances, control of every leg. See `ADVANCED-STATUS.md` UPGRADE 2. |
+| Portfolio risk limits (concentration cap, min collateralization) | **✅ ZK-PROVEN** — `circuits/risk_solvency.circom` + `submit_risk_attestation`; a concentrated/under-collateralized book is UNPROVABLE. See `ADVANCED-STATUS.md` UPGRADE 3. |
+| Reserves across other chains | **NOT-YET** (Stellar-only today) |
 | Holder = segregated, unencumbered custody | **NOT-YET** (control ≠ segregation) |
 | Production trusted setup | **NOT-YET** (Groth16 phase-2 is single-contributor; phase-1 is the public Hermez ptau) |
 
-### Honest blockers / NOT-YET
+### Status update — the NOT-YET items below are now DONE (see `ADVANCED-STATUS.md`)
 
-- **In-circuit signature (strongest non-omission).** Verifying each user's
-  signature *inside* the SNARK would make the root itself provably contain only
-  signed leaves. circomlib's EdDSA is Baby-Jubjub/Poseidon (~4k constraints per
-  signature), so 16 leaves would need ~2^17 ptau and a fresh phase-2 — a
-  provisioning step, not a design change. We instead verify signatures on-chain,
-  which needs no new trusted setup and keeps the deployed verifier's circuits
-  intact. Documented, not hidden.
-- **Bulletin-board vigilance.** As above, omission is detectable, not
-  unilaterally preventable; it needs users to check. Irreducible for any PoR.
-- **Multi-holder / multi-asset / cross-chain reserves.** One holder + one token
-  are bound; aggregating a treasury is future work.
-- **Trusted setup.** Single-contributor phase-2; a production deployment needs a
-  multi-party ceremony (see `circuits/README.md`).
+- **In-circuit signature (strongest non-omission) — ✅ DONE.** Each customer's
+  Baby-JubJub EdDSA signature is now verified *inside* the SNARK
+  (`circuits/signed_solvency.circom`, 43,034 constraints, 2^16 Hermez ptau), and
+  the signer-key multiset is pinned to a published `pubkeyHash`. The root provably
+  contains exactly the registered set: omitting or forging any account is
+  UNPROVABLE (witness unsatisfiable). Verified on-chain via
+  `submit_signed_attestation`. This supersedes the bulletin-board tier below.
+- **Bulletin-board vigilance — superseded.** The on-chain-ed25519 scheme (retained
+  as the weaker tier) needed per-epoch user checks. The in-circuit scheme reduces
+  the assumption to a one-time registration check against a published commitment.
+- **Multi-holder / multi-asset reserves — ✅ DONE.** `ReserveLeg` legs +
+  `submit_multi_attestation` aggregate live scaled balances across multiple
+  accounts/assets, requiring control of every leg. Cross-chain remains future work.
+- **Portfolio risk limits — ✅ DONE (UPGRADE 3).** Concentration cap + min
+  collateralization proven in `circuits/risk_solvency.circom`; a violating book is
+  unprovable. Verified on-chain via `submit_risk_attestation`.
+- **Trusted setup — still NOT-YET.** Single-contributor phase-2; a production
+  deployment needs a multi-party ceremony (see `circuits/README.md`).
 
 ## Reproduce
 

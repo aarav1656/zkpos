@@ -7,9 +7,21 @@ Protocol 25 "X-Ray" verifies natively). Two circuits:
 |---|---|---|
 | `solvency.circom` | The whole liabilities book is non-negative, its Merkle-sum root is correct, and `totalLiabilities <= reserves` — all in zero knowledge. | `[rootHash, totalLiabilities, reserves]` |
 | `inclusion.circom` | One user's balance was counted in the attested root, in zero knowledge. | `[rootHash, leafCommitment]` |
+| `signed_solvency.circom` (UPGRADE 1) | Solvency **plus** every leaf carries a valid in-circuit Baby-JubJub EdDSA signature by its owner **and** the signer-key multiset hashes to `pubkeyHash`. Given a published `pubkeyHash`, the root provably contains EXACTLY the registered customers — **omission/forgery is unprovable**. | `[rootHash, totalLiabilities, reserves, pubkeyHash, epoch]` |
+| `signed_inclusion.circom` (UPGRADE 1) | Depth-2 inclusion instance matching the signed demo tree. | `[rootHash, leafCommitment]` |
+| `risk_solvency.circom` (UPGRADE 3) | Solvency **plus** a concentration cap (no account > `maxConcBps`‱ of the book) and a min collateralization (`reserves >= minCollBps`‱ of liabilities), all in zero knowledge. A violating book is unprovable. | `[rootHash, totalLiabilities, reserves, maxConcBps, minCollBps]` |
 
-Both are verified end-to-end with real snarkjs Groth16 proofs (see
-[Verified results](#verified-results)).
+All are verified end-to-end with real snarkjs Groth16 proofs (see
+[Verified results](#verified-results)). The UPGRADE circuits + their on-chain
+verification and real testnet transactions are documented in
+[`../ADVANCED-STATUS.md`](../ADVANCED-STATUS.md).
+
+> **Non-omission is now enforced IN-CIRCUIT.** `signed_solvency` verifies each
+> customer's signature inside the SNARK and pins the key set to a public
+> `pubkeyHash`, so a solvency proof cannot drop a registered account or invent an
+> unsigned one. The negative tests in `scripts/prove_signed.sh` show the omission
+> and forgery witnesses are unsatisfiable (no proof exists). This supersedes the
+> earlier on-chain-ed25519 / bulletin-board tier.
 
 ---
 
@@ -63,10 +75,17 @@ instantiation to resize the tree (e.g. `Solvency(3,64)` for 8 accounts).
 
 ## Constraint counts (`snarkjs r1cs info`)
 
-| Circuit | Constraints | Wires | Private inputs | Public inputs |
-|---|---:|---:|---:|---:|
-| `solvency`  | **20,511** | 20,526 | 32 | 3 |
-| `inclusion` | **3,550**  | 3,560  | 14 | 2 |
+| Circuit | Constraints | Public inputs | ptau | Prove time |
+|---|---:|---:|---|---:|
+| `solvency`  | **20,511** | 3 | 2^15 | ~1 s |
+| `inclusion` | **3,550**  | 2 | 2^15 | <1 s |
+| `signed_solvency` (UP1, depth 2, 4 in-circuit EdDSA sigs) | **43,034** | 5 | **2^16** | 2.29 s |
+| `signed_inclusion` (UP1, depth 2) | **2,066** | 2 | 2^15 | <1 s |
+| `risk_solvency` (UP3, depth 4, 16 accounts) | **22,094** | 5 | 2^15 | 1.11 s |
+
+`signed_solvency` needs the larger **2^16** Hermez ptau
+(`powersOfTau28_hez_final_16.ptau`, ~72 MB) because in-circuit Baby-JubJub EdDSA is
+~8.5k constraints per signature; the others fit the 2^15 ptau.
 
 ---
 

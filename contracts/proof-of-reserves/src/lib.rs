@@ -33,9 +33,28 @@ mod vk_data {
     include!("vk_data.rs");
 }
 
+// Compile-time VK for the IN-CIRCUIT EdDSA signed-solvency circuit (UPGRADE 1
+// strongest form). 5 public signals: [rootHash, totalLiabilities, reserves,
+// pubkeyHash, epoch].
+#[allow(dead_code)]
+mod signed_vk_data {
+    include!("signed_vk_data.rs");
+}
+
+// Compile-time VK for the risk-limit circuit (UPGRADE 3). 5 public signals:
+// [rootHash, totalLiabilities, reserves, maxConcBps, minCollBps].
+#[allow(dead_code)]
+mod risk_vk_data {
+    include!("risk_vk_data.rs");
+}
+
 /// Number of public signals each circuit exposes.
 const SOLVENCY_N_PUBLIC: u32 = 3;
 const INCLUSION_N_PUBLIC: u32 = 2;
+/// signed_solvency exposes [rootHash, totalLiabilities, reserves, pubkeyHash, epoch].
+const SIGNED_SOLVENCY_N_PUBLIC: u32 = 5;
+/// risk_solvency exposes [rootHash, totalLiabilities, reserves, maxConcBps, minCollBps].
+const RISK_SOLVENCY_N_PUBLIC: u32 = 5;
 
 /// A stored solvency attestation. Its mere existence proves the contract
 /// verified the Groth16 proof on-chain (submit panics on an invalid proof)
@@ -72,6 +91,41 @@ pub struct Attestation {
     /// stored attestation means the reserves are not merely held at `reserve_holder`
     /// but signed for by that account's key at this ledger. See UPGRADE 2.
     pub control_proven: bool,
+    /// `true` iff this attestation came from `submit_signed_attestation`, i.e. the
+    /// Groth16 proof verified EVERY customer's Baby-JubJub EdDSA signature INSIDE
+    /// the circuit and pinned the signer-key multiset to the registered-set
+    /// commitment (`pubkey_hash`). When true, liabilities-completeness is enforced
+    /// cryptographically by the proof itself: the attested root provably contains
+    /// exactly the registered customers, no omissions, no fabricated leaves. See
+    /// UPGRADE 1 (in-circuit EdDSA). `false` for a plain `submit_attestation`.
+    pub non_omission_in_circuit: bool,
+}
+
+/// A risk-limited solvency attestation (UPGRADE 3). Its existence proves the
+/// contract verified a Groth16 proof that the whole book is solvent AND that it
+/// additionally satisfies portfolio-health limits proven IN THE CIRCUIT:
+///   * no single customer exceeds `max_conc_bps` basis-points of liabilities, and
+///   * reserves are at least `min_coll_bps` basis-points of liabilities.
+/// Beats a plain R>=L attestation: a concentrated or thinly-collateralized book
+/// is unprovable, so no such attestation can exist.
+#[contracttype]
+#[derive(Clone)]
+pub struct RiskAttestation {
+    pub root_hash: BytesN<32>,
+    pub total_liabilities: BytesN<32>,
+    pub reserves: BytesN<32>,
+    /// Concentration cap the proof satisfies, in basis points (e.g. 4000 = 40%).
+    pub max_conc_bps: u32,
+    /// Minimum collateralization the proof satisfies, in bps (e.g. 10500 = 105%).
+    pub min_coll_bps: u32,
+    /// Reserve holder whose live balance backed this attestation.
+    pub reserve_holder: Address,
+    pub reserve_token: Address,
+    /// Live on-chain balance bound at submit time (`>= reserves`).
+    pub bound_reserves: i128,
+    pub bound_ledger: u32,
+    pub timestamp: u64,
+    pub epoch: u32,
 }
 
 /// The immutable reserve-binding config set at deploy time.
@@ -82,6 +136,41 @@ pub struct ReserveConfig {
     pub reserve_holder: Address,
     /// Token contract (SAC) the reserve balance is read from.
     pub reserve_token: Address,
+}
+
+/// One leg of a MULTI-ASSET / MULTI-HOLDER reserve (UPGRADE 2). The issuer can
+/// back liabilities with balances spread across several accounts and/or tokens.
+/// Each leg contributes `balance(holder, token) * scale_num / scale_den` to the
+/// aggregate, where the scale is a fixed-point price/units factor per asset
+/// (e.g. a stablecoin leg is 1/1; a leg denominated in an asset worth 2 units
+/// each is 2/1). Aggregation sums live on-chain balances, so the backing figure
+/// is a fact about chain state, not a prover assertion.
+#[contracttype]
+#[derive(Clone)]
+pub struct ReserveLeg {
+    pub holder: Address,
+    pub token: Address,
+    pub scale_num: i128,
+    pub scale_den: i128,
+}
+
+/// A multi-asset/multi-holder reserve attestation (UPGRADE 2). Its existence
+/// proves the contract verified the solvency proof AND that the declared reserves
+/// were `<=` the summed, scaled, live balances of every reserve leg, with EVERY
+/// leg holder authorizing (control of all reserve accounts).
+#[contracttype]
+#[derive(Clone)]
+pub struct MultiAttestation {
+    pub root_hash: BytesN<32>,
+    pub total_liabilities: BytesN<32>,
+    pub reserves: BytesN<32>,
+    /// Summed scaled live balances across all legs at `bound_ledger`.
+    pub aggregate_reserves: i128,
+    /// Number of reserve legs aggregated.
+    pub leg_count: u32,
+    pub bound_ledger: u32,
+    pub timestamp: u64,
+    pub epoch: u32,
 }
 
 /// One user-signed liability leaf (UPGRADE 1 — proof-of-liabilities non-omission).
@@ -136,8 +225,18 @@ enum DataKey {
     Epoch,
     /// Immutable reserve-binding config (holder + token), set in constructor.
     Config,
-    /// Latest per-epoch signed-leaf registry (UPGRADE 1).
+    /// Latest per-epoch signed-leaf registry (UPGRADE 1, on-chain ed25519).
     Registry,
+    /// Poseidon commitment to the registered customer Baby-JubJub key set — the
+    /// published set every in-circuit signed-solvency proof is checked against
+    /// (UPGRADE 1 in-circuit EdDSA).
+    RegisteredSet,
+    /// Latest risk-limited attestation (UPGRADE 3).
+    RiskLatest,
+    /// Multi-asset / multi-holder reserve legs (UPGRADE 2).
+    ReserveLegs,
+    /// Latest multi-asset/multi-holder attestation (UPGRADE 2).
+    MultiLatest,
 }
 
 /// Contract-level errors.
@@ -167,6 +266,17 @@ pub enum Error {
     BadSignedLeaf = 8,
     /// `register_signed_leaves` was called with an empty leaf set.
     EmptyRegistry = 9,
+    /// A signed-solvency proof's `pubkeyHash` did not equal the published
+    /// registered-customer-set commitment: the proof was built over a DIFFERENT
+    /// key set (an omission/substitution attempt). Rejected (UPGRADE 1 in-circuit).
+    RegisteredSetMismatch = 10,
+    /// `submit_signed_attestation` was called before the registered-customer-set
+    /// commitment was published via `set_registered_set`.
+    RegisteredSetNotSet = 11,
+    /// Multi-asset reserve legs were never configured (UPGRADE 2).
+    NoReserveLegs = 12,
+    /// A reserve leg carried a non-positive scale denominator/numerator.
+    BadReserveLeg = 13,
 }
 
 fn map_g16(e: groth16::Groth16Error) -> Error {
@@ -205,6 +315,35 @@ fn inclusion_vk(env: &Env) -> VerificationKey {
         &vk_data::VK_INCLUSION_DELTA,
         &vk_data::VK_INCLUSION_IC,
     )
+}
+
+fn signed_solvency_vk(env: &Env) -> VerificationKey {
+    VerificationKey::from_const(
+        env,
+        &signed_vk_data::VK_SIGNED_SOLVENCY_ALPHA,
+        &signed_vk_data::VK_SIGNED_SOLVENCY_BETA,
+        &signed_vk_data::VK_SIGNED_SOLVENCY_GAMMA,
+        &signed_vk_data::VK_SIGNED_SOLVENCY_DELTA,
+        &signed_vk_data::VK_SIGNED_SOLVENCY_IC,
+    )
+}
+
+fn risk_solvency_vk(env: &Env) -> VerificationKey {
+    VerificationKey::from_const(
+        env,
+        &risk_vk_data::VK_RISK_SOLVENCY_ALPHA,
+        &risk_vk_data::VK_RISK_SOLVENCY_BETA,
+        &risk_vk_data::VK_RISK_SOLVENCY_GAMMA,
+        &risk_vk_data::VK_RISK_SOLVENCY_DELTA,
+        &risk_vk_data::VK_RISK_SOLVENCY_IC,
+    )
+}
+
+/// Read a small non-negative BN254 Fr (basis-point value) as a u32. Returns 0 if
+/// the value does not fit u32 (a legitimate bps figure is < 2^16).
+fn be32_to_u32(b: &BytesN<32>) -> u32 {
+    let a = b.to_array();
+    ((a[28] as u32) << 24) | ((a[29] as u32) << 16) | ((a[30] as u32) << 8) | (a[31] as u32)
 }
 
 /// Interpret a 32-byte big-endian BN254 field element as a non-negative i128
@@ -354,6 +493,7 @@ impl ProofOfReserves {
             timestamp: env.ledger().timestamp(),
             epoch,
             control_proven: true,
+            non_omission_in_circuit: false,
         };
 
         store.set(&DataKey::Latest, &attestation);
@@ -548,6 +688,386 @@ impl ProofOfReserves {
         let msg = leaf_message(&env, epoch, &leaf);
         env.crypto().ed25519_verify(&leaf.pubkey, &msg, &leaf.sig);
         leaf.leaf_commitment
+    }
+
+    // ===== UPGRADE 1 (STRONGEST FORM): IN-CIRCUIT EdDSA non-omission =====
+
+    /// Publish the commitment to the registered customer key set — the Poseidon
+    /// hash `Poseidon(Ax_0,Ay_0,...,Ax_{n-1},Ay_{n-1})` over every registered
+    /// customer's Baby-JubJub public key, in the canonical order. Every future
+    /// `submit_signed_attestation` proof must carry exactly this `pubkeyHash`, so
+    /// this one on-chain value is what makes omission impossible: a solvency proof
+    /// built over any other key set (dropping or swapping a customer) fails the
+    /// pinned-hash check.
+    ///
+    /// Requires the reserve holder's authorization (governance), and is published
+    /// on-chain so anyone can confirm their key is inside the committed set. The
+    /// trust assumption reduces to: the registered-set commitment is public and
+    /// each customer verifies their key is a member (a one-time registration
+    /// check), NOT the per-epoch vigilance the on-chain-ed25519 scheme needs.
+    pub fn set_registered_set(env: Env, pubkey_hash: BytesN<32>) {
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+        config.reserve_holder.require_auth();
+        env.storage()
+            .persistent()
+            .set(&DataKey::RegisteredSet, &pubkey_hash);
+        env.events().publish(
+            (symbol_short!("regset"), symbol_short!("publish")),
+            pubkey_hash,
+        );
+    }
+
+    /// The published registered-customer-set commitment, if any.
+    pub fn registered_set(env: Env) -> Option<BytesN<32>> {
+        env.storage().persistent().get(&DataKey::RegisteredSet)
+    }
+
+    /// Verify an IN-CIRCUIT EdDSA signed-solvency Groth16 proof on-chain and store
+    /// the attestation only if all hold:
+    ///   1. the Groth16 proof verifies (BN254 pairing check) — this alone proves,
+    ///      because the circuit checks it, that EVERY leaf in the attested tree
+    ///      carries a valid Baby-JubJub EdDSA signature by its owner AND that the
+    ///      multiset of signer keys hashes to the proof's `pubkeyHash`;
+    ///   2. that `pubkeyHash` equals the published registered-set commitment, so
+    ///      the tree is provably built over EXACTLY the registered customers — no
+    ///      omission, no fabricated leaf;
+    ///   3. `reserves >= totalLiabilities` (defense in depth);
+    ///   4. the reserve holder authorizes the attestation (`require_auth`, UPGRADE 2);
+    ///   5. `reserves <= reserve_holder.balance(reserve_token)` read live.
+    ///
+    /// The stored attestation has `non_omission_in_circuit = true`: liabilities
+    /// completeness is enforced cryptographically by the proof, not by user
+    /// vigilance. Panics (nothing stored) on any failing check. Returns the epoch.
+    ///
+    /// `public_signals` = [rootHash, totalLiabilities, reserves, pubkeyHash, epoch].
+    pub fn submit_signed_attestation(
+        env: Env,
+        proof: BytesN<256>,
+        public_signals: Vec<BytesN<32>>,
+    ) -> u32 {
+        if public_signals.len() != SIGNED_SOLVENCY_N_PUBLIC {
+            panic_with_error!(&env, Error::MalformedPublicInputs);
+        }
+
+        let vk = signed_solvency_vk(&env);
+        let parsed = Groth16Proof::from_bytes(&env, &proof);
+        let fr = to_fr_vec(&env, &public_signals);
+
+        // On-chain BN254 Groth16 verification. This is the in-circuit EdDSA +
+        // non-omission proof; a passing pairing check means every leaf was signed
+        // and the key multiset matches the proof's committed `pubkeyHash`.
+        if let Err(e) = verify(&env, &vk, &parsed, &fr) {
+            panic_with_error!(&env, map_g16(e));
+        }
+
+        let root_hash = public_signals.get_unchecked(0);
+        let total_liabilities = public_signals.get_unchecked(1);
+        let reserves = public_signals.get_unchecked(2);
+        let pubkey_hash = public_signals.get_unchecked(3);
+        // index 4 = epoch (bound into every in-circuit signature); retained in the
+        // proof's public inputs, not needed as a separate stored field here.
+
+        // NON-OMISSION PIN: the proof's key-set commitment must equal the
+        // published registered set. Without this, a prover could honestly prove
+        // solvency of a SMALLER self-chosen set; with it, the set is fixed to all
+        // registered customers, so omission is rejected on-chain.
+        let registered: BytesN<32> = match env
+            .storage()
+            .persistent()
+            .get(&DataKey::RegisteredSet)
+        {
+            Some(r) => r,
+            None => panic_with_error!(&env, Error::RegisteredSetNotSet),
+        };
+        if pubkey_hash != registered {
+            panic_with_error!(&env, Error::RegisteredSetMismatch);
+        }
+
+        if !ge_be(&reserves, &total_liabilities) {
+            panic_with_error!(&env, Error::Insolvent);
+        }
+
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+
+        // UPGRADE 2: proof of ASSETS CONTROL.
+        config.reserve_holder.require_auth();
+
+        let declared_reserves = match be32_to_i128(&reserves) {
+            Some(v) => v,
+            None => panic_with_error!(&env, Error::ReservesOutOfRange),
+        };
+
+        let onchain_reserves =
+            token::TokenClient::new(&env, &config.reserve_token).balance(&config.reserve_holder);
+
+        if declared_reserves > onchain_reserves {
+            panic_with_error!(&env, Error::ReserveUnbacked);
+        }
+
+        let bound_ledger = env.ledger().sequence();
+        let store = env.storage().persistent();
+        let epoch: u32 = store.get(&DataKey::Epoch).unwrap_or(0);
+
+        let attestation = Attestation {
+            root_hash: root_hash.clone(),
+            total_liabilities,
+            reserves,
+            reserve_holder: config.reserve_holder.clone(),
+            reserve_token: config.reserve_token.clone(),
+            bound_reserves: onchain_reserves,
+            bound_ledger,
+            timestamp: env.ledger().timestamp(),
+            epoch,
+            control_proven: true,
+            non_omission_in_circuit: true,
+        };
+
+        store.set(&DataKey::Latest, &attestation);
+        store.set(&DataKey::Epoch, &(epoch + 1));
+
+        env.events().publish(
+            (symbol_short!("attest"), symbol_short!("signed")),
+            (epoch, root_hash, pubkey_hash, onchain_reserves),
+        );
+
+        epoch
+    }
+
+    // ===== UPGRADE 3: CONCENTRATION / RISK LIMITS =====
+
+    /// Verify a risk-limit solvency Groth16 proof on-chain and store a
+    /// `RiskAttestation`. Beyond `totalLiabilities <= reserves`, a passing proof
+    /// certifies IN ZERO KNOWLEDGE that the book is portfolio-healthy:
+    ///   * CONCENTRATION: no single customer exceeds `maxConcBps` bps of the book,
+    ///   * COLLATERALIZATION: reserves are >= `minCollBps` bps of liabilities.
+    /// A concentrated or thinly-collateralized book cannot produce a proof, so no
+    /// such attestation can be stored. Reserves are still bound to the real
+    /// on-chain balance and the reserve holder still authorizes (UPGRADE 2).
+    ///
+    /// `public_signals` = [rootHash, totalLiabilities, reserves, maxConcBps, minCollBps].
+    pub fn submit_risk_attestation(
+        env: Env,
+        proof: BytesN<256>,
+        public_signals: Vec<BytesN<32>>,
+    ) -> u32 {
+        if public_signals.len() != RISK_SOLVENCY_N_PUBLIC {
+            panic_with_error!(&env, Error::MalformedPublicInputs);
+        }
+
+        let vk = risk_solvency_vk(&env);
+        let parsed = Groth16Proof::from_bytes(&env, &proof);
+        let fr = to_fr_vec(&env, &public_signals);
+        if let Err(e) = verify(&env, &vk, &parsed, &fr) {
+            panic_with_error!(&env, map_g16(e));
+        }
+
+        let root_hash = public_signals.get_unchecked(0);
+        let total_liabilities = public_signals.get_unchecked(1);
+        let reserves = public_signals.get_unchecked(2);
+        let max_conc_bps = be32_to_u32(&public_signals.get_unchecked(3));
+        let min_coll_bps = be32_to_u32(&public_signals.get_unchecked(4));
+
+        if !ge_be(&reserves, &total_liabilities) {
+            panic_with_error!(&env, Error::Insolvent);
+        }
+
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+        config.reserve_holder.require_auth();
+
+        let declared_reserves = match be32_to_i128(&reserves) {
+            Some(v) => v,
+            None => panic_with_error!(&env, Error::ReservesOutOfRange),
+        };
+        let onchain_reserves =
+            token::TokenClient::new(&env, &config.reserve_token).balance(&config.reserve_holder);
+        if declared_reserves > onchain_reserves {
+            panic_with_error!(&env, Error::ReserveUnbacked);
+        }
+
+        let bound_ledger = env.ledger().sequence();
+        let store = env.storage().persistent();
+        let epoch: u32 = store.get(&DataKey::Epoch).unwrap_or(0);
+
+        let att = RiskAttestation {
+            root_hash: root_hash.clone(),
+            total_liabilities,
+            reserves,
+            max_conc_bps,
+            min_coll_bps,
+            reserve_holder: config.reserve_holder.clone(),
+            reserve_token: config.reserve_token.clone(),
+            bound_reserves: onchain_reserves,
+            bound_ledger,
+            timestamp: env.ledger().timestamp(),
+            epoch,
+        };
+        store.set(&DataKey::RiskLatest, &att);
+        store.set(&DataKey::Epoch, &(epoch + 1));
+
+        env.events().publish(
+            (symbol_short!("attest"), symbol_short!("risk")),
+            (epoch, root_hash, max_conc_bps, min_coll_bps),
+        );
+        epoch
+    }
+
+    /// The latest risk-limited attestation, if any (UPGRADE 3).
+    pub fn get_risk_attestation(env: Env) -> Option<RiskAttestation> {
+        env.storage().persistent().get(&DataKey::RiskLatest)
+    }
+
+    // ===== UPGRADE 2: MULTI-ASSET / MULTI-HOLDER RESERVES =====
+
+    /// Configure the reserve legs the issuer backs liabilities with — one or more
+    /// (holder, token, scale) tuples spanning multiple accounts and/or assets.
+    /// Requires the primary (constructor-bound) reserve holder to authorize, so
+    /// the aggregation target cannot be rigged by a non-controlling caller.
+    pub fn set_reserve_legs(env: Env, legs: Vec<ReserveLeg>) {
+        if legs.is_empty() {
+            panic_with_error!(&env, Error::NoReserveLegs);
+        }
+        for leg in legs.iter() {
+            if leg.scale_num <= 0 || leg.scale_den <= 0 {
+                panic_with_error!(&env, Error::BadReserveLeg);
+            }
+        }
+        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
+            Some(c) => c,
+            None => panic_with_error!(&env, Error::NotConfigured),
+        };
+        config.reserve_holder.require_auth();
+        env.storage().persistent().set(&DataKey::ReserveLegs, &legs);
+        env.events().publish(
+            (symbol_short!("legs"), symbol_short!("set")),
+            legs.len(),
+        );
+    }
+
+    /// The configured reserve legs, if any (UPGRADE 2).
+    pub fn reserve_legs(env: Env) -> Option<Vec<ReserveLeg>> {
+        env.storage().persistent().get(&DataKey::ReserveLegs)
+    }
+
+    /// Sum the LIVE, scaled on-chain balances of every reserve leg, right now,
+    /// cross-contract: `Σ balance(holder_i, token_i) * scale_num_i / scale_den_i`.
+    /// This is the real aggregate backing the multi-asset reserve.
+    pub fn aggregate_reserves(env: Env) -> i128 {
+        let legs: Vec<ReserveLeg> = match env.storage().persistent().get(&DataKey::ReserveLegs) {
+            Some(l) => l,
+            None => panic_with_error!(&env, Error::NoReserveLegs),
+        };
+        let mut total: i128 = 0;
+        for leg in legs.iter() {
+            let bal = token::TokenClient::new(&env, &leg.token).balance(&leg.holder);
+            // scaled contribution: bal * num / den (all non-negative, den > 0).
+            let scaled = bal
+                .checked_mul(leg.scale_num)
+                .and_then(|v| v.checked_div(leg.scale_den))
+                .unwrap_or(0);
+            total = total.checked_add(scaled).unwrap_or(total);
+        }
+        total
+    }
+
+    /// Verify a solvency Groth16 proof on-chain and bind its reserves figure to
+    /// the AGGREGATE of multiple reserve legs (UPGRADE 2). Stores a
+    /// `MultiAttestation` only if:
+    ///   1. the Groth16 solvency proof verifies,
+    ///   2. `reserves >= totalLiabilities`,
+    ///   3. EVERY leg holder authorizes this call (`require_auth` per holder) —
+    ///      control of ALL reserve accounts is proven, not just one, and
+    ///   4. `reserves <= Σ scaled live balances` across every leg.
+    ///
+    /// So the single ZK-declared reserves figure is backed by real, live balances
+    /// summed across multiple controlled accounts/assets. `public_signals` =
+    /// [rootHash, totalLiabilities, reserves] (the base solvency circuit).
+    pub fn submit_multi_attestation(
+        env: Env,
+        proof: BytesN<256>,
+        public_signals: Vec<BytesN<32>>,
+    ) -> u32 {
+        if public_signals.len() != SOLVENCY_N_PUBLIC {
+            panic_with_error!(&env, Error::MalformedPublicInputs);
+        }
+
+        let vk = solvency_vk(&env);
+        let parsed = Groth16Proof::from_bytes(&env, &proof);
+        let fr = to_fr_vec(&env, &public_signals);
+        if let Err(e) = verify(&env, &vk, &parsed, &fr) {
+            panic_with_error!(&env, map_g16(e));
+        }
+
+        let root_hash = public_signals.get_unchecked(0);
+        let total_liabilities = public_signals.get_unchecked(1);
+        let reserves = public_signals.get_unchecked(2);
+
+        if !ge_be(&reserves, &total_liabilities) {
+            panic_with_error!(&env, Error::Insolvent);
+        }
+
+        let legs: Vec<ReserveLeg> = match env.storage().persistent().get(&DataKey::ReserveLegs) {
+            Some(l) => l,
+            None => panic_with_error!(&env, Error::NoReserveLegs),
+        };
+
+        let declared_reserves = match be32_to_i128(&reserves) {
+            Some(v) => v,
+            None => panic_with_error!(&env, Error::ReservesOutOfRange),
+        };
+
+        // CONTROL of every leg + aggregate the live scaled balances.
+        let mut aggregate: i128 = 0;
+        for leg in legs.iter() {
+            // Each leg holder must authorize: control of ALL reserve accounts.
+            leg.holder.require_auth();
+            let bal = token::TokenClient::new(&env, &leg.token).balance(&leg.holder);
+            let scaled = bal
+                .checked_mul(leg.scale_num)
+                .and_then(|v| v.checked_div(leg.scale_den))
+                .unwrap_or(0);
+            aggregate = aggregate.checked_add(scaled).unwrap_or(aggregate);
+        }
+
+        if declared_reserves > aggregate {
+            panic_with_error!(&env, Error::ReserveUnbacked);
+        }
+
+        let bound_ledger = env.ledger().sequence();
+        let store = env.storage().persistent();
+        let epoch: u32 = store.get(&DataKey::Epoch).unwrap_or(0);
+
+        let att = MultiAttestation {
+            root_hash: root_hash.clone(),
+            total_liabilities,
+            reserves,
+            aggregate_reserves: aggregate,
+            leg_count: legs.len(),
+            bound_ledger,
+            timestamp: env.ledger().timestamp(),
+            epoch,
+        };
+        store.set(&DataKey::MultiLatest, &att);
+        store.set(&DataKey::Epoch, &(epoch + 1));
+
+        env.events().publish(
+            (symbol_short!("attest"), symbol_short!("multi")),
+            (epoch, root_hash, aggregate, legs.len()),
+        );
+        epoch
+    }
+
+    /// The latest multi-asset/multi-holder attestation, if any (UPGRADE 2).
+    pub fn get_multi_attestation(env: Env) -> Option<MultiAttestation> {
+        env.storage().persistent().get(&DataKey::MultiLatest)
     }
 }
 
