@@ -1,20 +1,33 @@
 // ---------------------------------------------------------------------------
-// gen_signed_incircuit.js  --  UPGRADE 1 STRONGEST FORM: IN-CIRCUIT EdDSA.
+// gen_signed_incircuit.js  --  UPGRADE 1 STRONGEST FORM: IN-CIRCUIT EdDSA,
+// with the adversarial-audit FIX 1 non-omission model.
 //
 // Builds witness inputs for signed_solvency.circom, whose SNARK verifies each
-// customer's Baby-JubJub EdDSA signature INSIDE the proof and pins the multiset
-// of signer keys to the public `pubkeyHash`. Emits:
+// customer's Baby-JubJub EdDSA signature INSIDE the proof AND exposes each
+// leaf's signer key (Ax_i, Ay_i) as a PUBLIC input. The Soroban contract pins
+// those public keys, position-by-position, against an on-chain key list that
+// each customer appended UNDER THEIR OWN require_auth. The issuer never authors
+// the registered set, so it cannot omit a registered customer.
 //
+// Emits:
 //   build/inputs/signed_solvency.json          honest 4-account book, all signed
-//   build/inputs/signed_solvency_omitted.json  drops user C -> MUST be unprovable
-//   build/inputs/signed_solvency_forged.json   forges C's signature -> unprovable
+//   build/inputs/signed_solvency_omitted.json  drops registered C, substitutes an
+//                                               issuer-controlled filler key. This
+//                                               is a VALID proof (all 4 sigs check)
+//                                               but its public key at slot C != the
+//                                               registered C key -> REJECTED ON-CHAIN.
+//   build/inputs/signed_solvency_forged.json   forges C's signature -> UNPROVABLE
+//                                               (EdDSA verify fails in-circuit).
 //   build/inputs/signed_inclusion.json          user C inclusion vs the signed root
-//   contracts/artifacts/signed-incircuit.json   public signals + registered set
+//   contracts/artifacts/signed-incircuit.json   registered key set + public signals
 //
 // The message each user signs is M = Poseidon(epoch, balance, nonce), exactly
 // what the circuit recomputes and feeds to EdDSAPoseidonVerifier. acctCommit =
 // Poseidon(Ax, Ay, nonce); leaf = Poseidon(acctCommit, balance); tree per
-// lib/merkle_sum.circom. pubkeyHash = Poseidon(Ax_0,Ay_0,...,Ax_3,Ay_3).
+// lib/merkle_sum.circom.
+//
+// Public signal order (must match signed_solvency.circom + the contract):
+//   [ rootHash, totalLiabilities, reserves, epoch, Ax[0..3], Ay[0..3] ]
 // ---------------------------------------------------------------------------
 
 const fs = require("fs");
@@ -63,18 +76,16 @@ function be32(v) {
   });
 
   // Sign M = Poseidon(epoch, balance, nonce) with each user's key.
-  // The signature is over the SAME field element the circuit recomputes.
   function signUser(u, epoch) {
     const Mbig = H([epoch, u.balance, u.nonce]);
     const Mf = eddsa.F.e(Mbig);
     const sig = eddsa.signPoseidon(u.prv, Mf);
-    // self-check against circomlibjs verifier
     if (!eddsa.verifyPoseidon(Mf, sig, u.pub)) throw new Error("self-verify failed " + u.name);
     return {
       Mbig,
       R8x: eddsa.F.toObject(sig.R8[0]),
       R8y: eddsa.F.toObject(sig.R8[1]),
-      S: sig.S, // bigint scalar
+      S: sig.S,
     };
   }
 
@@ -103,48 +114,42 @@ function be32(v) {
   const totalLiabilities = tree.rootSum;
   const reserves = totalLiabilities + RESERVE_BUFFER;
 
-  // pubkeyHash = Poseidon over the ordered (Ax,Ay) of the REGISTERED set.
-  const pkInputs = [];
-  for (const u of users) { pkInputs.push(u.Ax); pkInputs.push(u.Ay); }
-  const pubkeyHash = H(pkInputs);
-
   const outDir = path.join(__dirname, "..", "build", "inputs");
   fs.mkdirSync(outDir, { recursive: true });
   const write = (name, obj) =>
     fs.writeFileSync(path.join(outDir, name),
       JSON.stringify(obj, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
 
-  // ---- honest witness (all 4 signatures valid) ----
+  // ---- honest witness (all 4 signatures valid, keys = registered set) ----
   const honestInput = {
     rootHash: tree.rootHash,
     totalLiabilities,
     reserves,
-    pubkeyHash,
     epoch: EPOCH,
-    balances: users.map((u) => u.balance),
-    nonces: users.map((u) => u.nonce),
     Ax: users.map((u) => u.Ax),
     Ay: users.map((u) => u.Ay),
+    balances: users.map((u) => u.balance),
+    nonces: users.map((u) => u.nonce),
     S: signed.map((x) => x.s.S),
     R8x: signed.map((x) => x.s.R8x),
     R8y: signed.map((x) => x.s.R8y),
   };
   write("signed_solvency.json", honestInput);
 
-  // ---- OMISSION attack: drop user C (index 2), replace with an unsigned
-  //      filler while keeping the PUBLISHED pubkeyHash. The prover has no valid
-  //      signature for the filler slot, so EdDSA (and the pubkeyHash pin) make
-  //      the witness UNSATISFIABLE -> omission is unprovable. ----
-  const fillerBalance = 0n;
+  // ---- OMISSION attack: drop registered user C (index 2) and substitute an
+  //      issuer-controlled filler account. The filler is signed by the issuer's
+  //      OWN key, so the witness is SATISFIABLE and a valid proof exists. But the
+  //      filler's public key at slot C differs from the registered C key, so the
+  //      contract's on-chain key pin REJECTS this attestation. ----
+  const fillerBalance = 8000n; // same as C so totals look plausible
   const fillerNonce = 999999n;
-  // an unrelated keypair the attacker controls but which is NOT registered
   const fPrv = crypto.randomBytes(32);
   const fPub = eddsa.prv2pub(fPrv);
   const fAx = eddsa.F.toObject(fPub[0]);
   const fAy = eddsa.F.toObject(fPub[1]);
-  // attacker even signs the filler with their own key (still not the registered C)
   const fM = H([EPOCH, fillerBalance, fillerNonce]);
   const fSig = eddsa.signPoseidon(fPrv, eddsa.F.e(fM));
+  if (!eddsa.verifyPoseidon(eddsa.F.e(fM), fSig, fPub)) throw new Error("filler self-verify failed");
   const fAcct = H([fAx, fAy, fillerNonce]);
 
   const omittedUsers = users.map((u, i) => i === 2
@@ -155,17 +160,14 @@ function be32(v) {
         S: signed[i].s.S, R8x: signed[i].s.R8x, R8y: signed[i].s.R8y, acctCommit: u.acctCommit });
   const omTree = buildTree(omittedUsers.map((o) => ({ acctCommit: o.acctCommit, balance: o.balance })));
   const omittedInput = {
-    // The attacker still ASSERTS the published registered pubkeyHash + the tree
-    // root of their omitting book. Both cannot hold at once -> unprovable.
     rootHash: omTree.rootHash,
     totalLiabilities: omTree.rootSum,
     reserves,
-    pubkeyHash, // <-- published registered set (includes C); attacker cannot change it
     epoch: EPOCH,
-    balances: omittedUsers.map((o) => o.balance),
-    nonces: omittedUsers.map((o) => o.nonce),
     Ax: omittedUsers.map((o) => o.Ax),
     Ay: omittedUsers.map((o) => o.Ay),
+    balances: omittedUsers.map((o) => o.balance),
+    nonces: omittedUsers.map((o) => o.nonce),
     S: omittedUsers.map((o) => o.S),
     R8x: omittedUsers.map((o) => o.R8x),
     R8y: omittedUsers.map((o) => o.R8y),
@@ -173,7 +175,8 @@ function be32(v) {
   write("signed_solvency_omitted.json", omittedInput);
 
   // ---- FORGERY attack: honest tree, but flip one bit of C's signature S.
-  //      EdDSA verification fails -> unprovable. ----
+  //      EdDSA verification fails IN-CIRCUIT -> the witness is unsatisfiable and
+  //      no proof exists at all. ----
   const forgedInput = JSON.parse(JSON.stringify(honestInput,
     (_, v) => (typeof v === "bigint" ? v.toString() : v)));
   forgedInput.S[2] = (BigInt(forgedInput.S[2]) ^ 1n).toString();
@@ -203,16 +206,22 @@ function be32(v) {
   const artDir = path.join(__dirname, "..", "contracts", "artifacts");
   fs.mkdirSync(artDir, { recursive: true });
   const manifest = {
-    note: "UPGRADE 1 IN-CIRCUIT EdDSA. Baby-JubJub signatures verified INSIDE the SNARK; signer-key multiset pinned to pubkeyHash (the registered-customer-set commitment). Omitting or forging any account makes the witness unsatisfiable.",
+    note: "UPGRADE 1 IN-CIRCUIT EdDSA + FIX 1 non-omission. Baby-JubJub signatures verified INSIDE the SNARK; each leaf's signer key (Ax,Ay) is a PUBLIC input the contract pins to the CUSTOMER-self-registered ordered key list. Omitting a registered customer yields a valid proof that is REJECTED ON-CHAIN by the key pin; forging a signature is unprovable in-circuit.",
     depth: DEPTH,
     epoch: EPOCH.toString(),
-    registered_pubkey_hash_dec: pubkeyHash.toString(),
-    registered_pubkey_hash_hex: be32(pubkeyHash).toString("hex"),
+    // ordered registered customer Baby-JubJub keys (what each customer self-registers)
+    registered_keys: users.map((u) => ({
+      name: u.name, index: u.index,
+      Ax_dec: u.Ax.toString(), Ay_dec: u.Ay.toString(),
+      Ax_hex: be32(u.Ax).toString("hex"), Ay_hex: be32(u.Ay).toString("hex"),
+    })),
     honest: {
       rootHash_dec: tree.rootHash.toString(),
       totalLiabilities: totalLiabilities.toString(),
       reserves: reserves.toString(),
     },
+    // the substituted filler key an omitting issuer would present at slot C
+    omission_filler_key: { Ax_dec: fAx.toString(), Ay_dec: fAy.toString() },
     users: users.map((u) => ({
       name: u.name, index: u.index,
       Ax_dec: u.Ax.toString(), Ay_dec: u.Ay.toString(),
@@ -225,9 +234,9 @@ function be32(v) {
   };
   fs.writeFileSync(path.join(artDir, "signed-incircuit.json"), JSON.stringify(manifest, null, 2));
 
-  console.log("IN-CIRCUIT EdDSA signed-solvency inputs built.");
+  console.log("IN-CIRCUIT EdDSA signed-solvency inputs built (FIX 1 public-key pin).");
   console.log("  root            =", tree.rootHash.toString());
   console.log("  totalLiabilities=", totalLiabilities.toString(), " reserves=", reserves.toString());
-  console.log("  pubkeyHash      =", pubkeyHash.toString());
+  console.log("  registered keys :", users.map((u) => u.name).join(","));
   console.log("  wrote signed_solvency{,_omitted,_forged}.json, signed_inclusion.json, signed-incircuit.json");
 })().catch((e) => { console.error(e); process.exit(1); });

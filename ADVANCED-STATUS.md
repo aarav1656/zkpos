@@ -1,229 +1,221 @@
-# Advanced upgrades: in-circuit non-omission, multi-asset reserves, risk limits
+# Advanced upgrades + adversarial-audit fixes
 
-Three upgrades layered on the deployed+verified proof-of-reserves contract. Each
-is real: real circom/Groth16 circuits on BN254, real proofs, real Soroban code
+Three upgrades layered on the deployed proof-of-reserves contract (in-circuit
+non-omission, multi-holder reserves, risk limits), hardened by a round of
+adversarial-audit fixes that closed real ZK-soundness holes. Everything here is
+real: real circom/Groth16 circuits on BN254, real proofs, real Soroban code
 unit-tested against real token balances, and real Stellar testnet transactions
 (every hash re-queryable on Horizon, `successful=true`).
 
-Headline: **liabilities non-omission is now enforced INSIDE the SNARK** (UPGRADE 1),
-not by user vigilance. A solvency proof that omits a registered customer or forges
-a customer signature is cryptographically **unprovable** (the witness is
-unsatisfiable, so no proof can exist). Demonstrated below and reproducible.
+Headline: **an issuer can no longer omit a customer from the liabilities set.**
+The registered-customer set is now built by the CUSTOMERS themselves (each key
+self-registered under the customer's own authorization) and pinned on-chain,
+position-by-position, against the signer keys a signed-solvency proof exposes as
+public inputs. An attestation over a set missing a registered customer is
+**rejected on-chain** (demonstrated below, `Error #10`). This holds under one
+disclosed trust assumption: the Groth16 phase-2 setup is single-contributor, so a
+malicious setup could forge proofs — a production deployment needs an MPC ceremony.
+
+## Adversarial-audit fixes (this round)
+
+| # | Hole found | Fix shipped | Enforcement |
+|---|---|---|---|
+| **1** | `set_registered_set(pubkeyHash)` let the ISSUER author the registered-key commitment under its own auth, so it could commit to `Poseidon(subset)` and omit customer C. | Removed the issuer-authored hash. Each customer calls `register_customer_key(customer, ax, ay)` under `customer.require_auth()`; the circuit now exposes each leaf's signer key `(Ax_i, Ay_i)` as a PUBLIC input; `submit_signed_attestation` pins those public keys against the ordered self-registered list. | On-chain `Error #10` (RegisteredSetMismatch) |
+| **2** | `ReserveLeg.scale_num/scale_den` were arbitrary issuer i128, so an issuer could mint a worthless SAC and scale it up to fake backing. | `set_reserve_legs` now rejects any non-1:1 scale. Relabelled honestly as **multi-holder, same-unit aggregation** (no issuer-set price). Cross-asset backing via a real oracle (Reflector) is NOT-YET. | On-chain `Error #13` (BadReserveLeg) |
+| **3** | Risk-circuit `acctCommit[]` unconstrained, so a whale splits across leaves to evade the per-leaf concentration cap. | **Honestly downgraded** in all docs + code comments: the cap is PER-LEAF, not per-customer. Sound per-customer concentration needs FIX 1's keyed leaves merged into the risk circuit (NOT-YET). No overclaim remains. | documented scope |
+| **4** | A stale signed proof could be replayed to re-show old (smaller) liabilities; risk/multi paths never updated `Latest`, so `verify_inclusion` bound to a stale root. | `submit_signed_attestation` binds the circuit `epoch` to a monotonic on-chain counter (strictly increasing). `submit_risk_attestation` + `submit_multi_attestation` now also write `Latest`. | On-chain `Error #14` (StaleEpoch) |
+| **5** | Non-canonical public field elements could alias via silent mod-reduction (M3); frontend README leaked a `NEXT_PUBLIC_` signing key; dead ternary; silent multi-asset overflow. | Canonical-range assert (`< r`) on every public signal before `g1_mul`; README fixed to server-side `ISSUER_SECRET` only; dead ternary removed; multi-asset overflow is an explicit error. | `Error #16` / `#15`, code |
 
 ## Authoritative deployment (Stellar testnet, Protocol 27)
 
-All four attestation paths live in one contract instance:
+Redeployed with the fixed interface (`register_customer_key` replaces
+`set_registered_set`; signed-solvency public signals grew from 5 to 12).
 
 | Item | Value |
 |---|---|
-| Contract ID (all upgrades) | `CDMYXSLEMVHMZX22SVKPAAI6ON23HD4CNYALGBGNA43L7QCSSOXUR4AT` |
-| Wasm hash | `be043d5fb820280f97734064e87ee058870b7d1fa19b6273a3a461f5f48a7242` |
+| Contract ID (all upgrades + fixes) | `CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK` |
+| Wasm sha256 | `52c5d4b1c8fc4dce4a097d85bc90b683912f4bdf2619748a8af88ba48e2f986f` |
 | Reserve holder (immutable) | `zk-reserve` = `GBKY7FXTESEV6ON5FGMKOIB57OFFAXQT2BMBE2KEHYQPRAT4JQASNUJC` |
-| Primary reserve token (SAC) | `CCJZEZSWDJTBAVSPCNRWTDPB4DYHC22UW7D6TI65MX4CFTTD32LEHLFD` (USDC test asset) |
-| Second reserve asset (SAC) | `CAX6VF6A25HVRCKHOGKE6DWIDHTNYINSYKA54H6Y7FKJR6JPSZ2DLRN4` (`ZKB`, for the multi-asset demo) |
+| Reserve token (SAC) | `CCJZEZSWDJTBAVSPCNRWTDPB4DYHC22UW7D6TI65MX4CFTTD32LEHLFD` (USDC test asset) |
 | Issuer / deployer | `zk-deployer` = `GBZK7Z6DMDBVFOURA76RXRQKPIHXTJFGN6CVRMU3J6ZE55YCZBHG3XG2` |
-| Explorer | https://stellar.expert/explorer/testnet/contract/CDMYXSLEMVHMZX22SVKPAAI6ON23HD4CNYALGBGNA43L7QCSSOXUR4AT |
+| Explorer | https://stellar.expert/explorer/testnet/contract/CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK |
 
-### Every transaction (all `successful=true` on Horizon)
+Four independent customer identities self-registered their Baby-JubJub keys
+(`por-cust-a..d`): `GCBANVPN…`, `GA5HMIWI…`, `GDM37XTC…`, `GDCBAGVU…`.
+
+### Every transaction (submitted txs `successful=true` on Horizon)
 
 | Action | Tx hash | Ledger |
 |---|---|---|
-| Upload wasm | `099b67092e249813d16ea52c4a2d3ac7b8cf4e7f68ea5612ea752258b7796337` | 3394847 |
-| Deploy instance (binds holder + token) | `29be621d51cd118801361285b667101dbabc36af43c12bebebc7768ec13f6975` | 3394849 |
-| **UP1** `set_registered_set` (publish registered key-set commitment) | `f0917047eb511c6fdef796a291bc130ddd74c8ceba7e1aa13edf488ac344798b` | 3394854 |
-| **UP1** `submit_signed_attestation` (in-circuit EdDSA proof verified on-chain) | `567a09bc26db29f1fe00a6b0567b6a7997d9772978bf1d9d8eb0c63c06383c3d` | 3394856 |
-| **UP3** `submit_risk_attestation` (concentration + collateral proof) | `f9dac6eab954988fc0a325753d0e49832ea570790339a4804aecaba1898541ff` | 3394858 |
-| **UP2** mint 50000 `ZKB` to zk-reserve (second reserve asset) | `bae98633789be86f17af29a457b250b0181c2a6208b94ca4bbd217be8b458b44` | 3394865 |
-| **UP2** `set_reserve_legs` (2 legs: USDC@1x + ZKB@2x) | `c6d49ee562642e3a2a66c789341776b51ae9a25180010b14fc4c13db064356f8` | 3394871 |
-| **UP2** `submit_multi_attestation` (reserves bound to aggregate) | `aeb8aa6de0968ed01753479f91e5c4e955e740997951639ab4b9a96614c591c6` | 3394872 |
+| Deploy instance (binds holder + token) | `0c53e8967ff6a6334b34fd622460ca8fcac40c5231375c4411eba5c94ab40be5` | — |
+| **FIX 1** customer A self-registers key | `ad1de0c86ada35429326e72786d0c1e2ae73555b82c1b59b4145407f1c84c54b` | — |
+| **FIX 1** customer B self-registers key | `7909650e89250dc356aaaae354ed759bfd0a3dd231921014cc89910d4e6d9e82` | — |
+| **FIX 1** customer C self-registers key | `37adc527615f1c5efdbec771e2e2b41877dac95ecdfa74ef7da1f13db6b11d4a` | — |
+| **FIX 1** customer D self-registers key | `f2ba9d3518bdb559631ec3db73e9080857765d37957bfc197058cdd59e33d591` | — |
+| **FIX 1** `submit_signed_attestation` HONEST (verified on-chain, stored, non_omission_in_circuit=true) | `cec46e6cfdba18d6bfefdb61633d017aa6a0be66ff38e90cae231f87ae6ee7ef` | 3396983 |
+| **FIX 1** OMISSION proof (valid proof, filler key at slot C) → rejected | on-chain `Error #10` (simulation trap; nothing stored) | — |
+| **FIX 4** replay HONEST proof (same epoch 0) → rejected | on-chain `Error #14` | — |
+| **FIX 2** `set_reserve_legs` non-1:1 scale → rejected | on-chain `Error #13` | — |
+| **FIX 2** `set_reserve_legs` 1:1 same-unit leg | `b124a9c3bfde87442a7be394cd567047b5096f062d79334782d2f37f39684cd3` | — |
+| **FIX 2** `submit_multi_attestation` (reserves bound to aggregate 189140) | `f8631c7019f91980fc4411868f7832bb815bcf7bff5583f69074a39f0e85ac4a` | 3396986 |
 
-Earlier proof-of-life instances (same code, subsets): in-circuit EdDSA first
-landed on `CA4DMATQ5T3TCYL6S4BIMA6VPTEI3ZCKPGIZNU7JQ64XSYNVBQXACCRC`
-(`submit_signed_attestation` tx `ea81bd3b712ebd7288e0c210eac2e136cf6b75b97aa7dee6dcf203d7a9536686`);
-signed+risk on `CBRHU24BADK5RA4FGGZDPXAUFC3RYN7RWY72MHR74SAQ74NZLTGQX3PE`. The
-instance above is authoritative.
+`get_attestation` right after the honest signed submit returned
+`non_omission_in_circuit=true, control_proven=true`; the later
+`submit_multi_attestation` overwrites `Latest` with its own root (FIX 4: risk/multi
+now also write `Latest`), so a post-multi read shows the multi attestation.
+
+The omission / replay / bad-scale rejections fail in `transaction simulation`
+(the contract logic runs against live on-chain state and traps with the mapped
+error) so nothing is stored — the standard way a Soroban invoke surfaces a
+contract error. The honest, set-legs, and multi calls are fully submitted txs.
 
 ### Contract test suite
 
-`cargo test -p proof-of-reserves` → **23 passed, 0 failed** (14 prior + 9 new):
-4 in-circuit EdDSA, 2 risk-limit, 3 multi-asset.
+`cargo test -p proof-of-reserves` → **25 passed, 0 failed**, including the new
+FIX-1 self-registration + on-chain omission rejection, FIX-4 stale-epoch replay
+rejection, and FIX-2 non-1:1-scale rejection.
 
-## Circuits: constraints + proving times
+## Circuits: constraints + proving
 
-Machine: circom 2.2.3, snarkjs 0.7.6, node v23.10.0 (BN254). Prove = `groth16 prove`
-wall time on a warm zkey.
+| Circuit | Constraints (non-linear) | ptau | Public signals |
+|---|---:|---|---|
+| `signed_solvency` (FIX 1, depth 2, 4 in-circuit EdDSA sigs) | ~34,300 | 2^16 Hermez | `[root, total, reserves, epoch, Ax[0..3], Ay[0..3]]` (12) |
+| `signed_inclusion` (depth 2) | 2,066 | 2^15 Hermez | `[root, leafCommitment]` |
+| `risk_solvency` (UP3, depth 4, 16 leaves) | ~22,094 | 2^15 Hermez | `[root, total, reserves, maxConcBps, minCollBps]` |
+| `solvency` (base, depth 4) | 20,511 | 2^15 Hermez | `[root, total, reserves]` |
 
-| Circuit | Constraints | ptau | Public signals | Prove time |
-|---|---:|---|---|---:|
-| `signed_solvency` (UP1, depth 2, 4 in-circuit EdDSA sigs) | **43,034** | 2^16 Hermez | `[root, total, reserves, pubkeyHash, epoch]` | 2.29 s |
-| `signed_inclusion` (UP1, depth 2) | 2,066 | 2^15 Hermez | `[root, leafCommitment]` | <1 s |
-| `risk_solvency` (UP3, depth 4, 16 accounts) | **22,094** | 2^15 Hermez | `[root, total, reserves, maxConcBps, minCollBps]` | 1.11 s |
-| `solvency` (base, depth 4) | 20,511 | 2^15 Hermez | `[root, total, reserves]` | ~1 s |
-
-`signed_solvency` needed the larger **2^16** Hermez ptau
-(`powersOfTau28_hez_final_16.ptau`, ~72 MB) because in-circuit Baby-JubJub EdDSA
-is ~8.5k constraints per signature. The base circuits + `risk_solvency` fit the
-existing 2^15 ptau.
+`signed_solvency` uses the larger **2^16** Hermez ptau
+(`powersOfTau28_hez_final_16.ptau`) because in-circuit Baby-JubJub EdDSA is heavy.
+Rebuild it with `scripts/build_signed.sh`.
 
 ---
 
-## UPGRADE 1 (HIGHEST VALUE) — IN-CIRCUIT EdDSA non-omission
+## FIX 1 (HIGHEST VALUE) — customer-verifiable, issuer-uncontrollable non-omission
 
-### Design
+### The hole
 
-Move signature verification INTO the SNARK. Each customer signs, with a
-circuit-friendly **Baby-JubJub** EdDSA key, the message `M = Poseidon(epoch,
-balance, nonce)`. `circuits/lib/signed_solvency_tpl.circom` then proves, for a
-tree of `n` leaves, all in zero knowledge:
+The prior design published `pubkeyHash = Poseidon(all registered keys)` via
+`set_registered_set`, authorized by the reserve holder (issuer). The issuer could
+therefore publish `Poseidon(keys of A, B, D)` and prove solvency over `{A, B, D}`,
+silently omitting customer C. The "registered set" was issuer-controlled, so the
+non-omission guarantee was circular.
 
-1. **Every leaf is signed** — `EdDSAPoseidonVerifier(enabled=1)` per leaf. No
-   unsigned or forged leaf can appear in the tree (the witness becomes
-   unsatisfiable).
-2. **The signer-key multiset is pinned** — `Poseidon(Ax_0,Ay_0,…,Ax_{n-1},Ay_{n-1})
-   === pubkeyHash`, a PUBLIC input. Combined with a published `pubkeyHash` (the
-   registered-customer-set commitment), the tree must be built over EXACTLY the
-   registered customers.
-3. Plus the base solvency guarantees: per-leaf non-negativity (`Num2Bits`),
-   Merkle-sum correctness, and `totalLiabilities <= reserves`.
-4. `acctCommit = Poseidon(Ax, Ay, nonce)`, `leaf = Poseidon(acctCommit, balance)` —
-   the signer's key is bound into the very leaf.
+### The fix
 
-So a solvency proof **cannot** omit a registered account (the key multiset would
-no longer hash to the published `pubkeyHash`) nor include an account nobody signed
-for (the EdDSA check fails). Completeness is enforced by the proof, checkable by
-anyone against one public value.
+1. **Customers author the set.** `register_customer_key(customer, ax, ay)` requires
+   `customer.require_auth()`. Each customer appends their own Baby-JubJub public key
+   to an on-chain ordered list. The issuer never authors or alters it. Any customer
+   confirms membership with `is_registered_key(ax, ay) -> bool` and
+   `registered_key_count()`.
+2. **Keys are public in the proof.** `signed_solvency.circom` now exposes each
+   leaf's signer key `(Ax_i, Ay_i)` as a PUBLIC input (the single issuer-authored
+   `pubkeyHash` is gone). The circuit still verifies every leaf's EdDSA signature
+   in-circuit and binds `acctCommit_i = Poseidon(Ax_i, Ay_i, nonce_i)` into leaf `i`.
+3. **The contract pins keys to the self-registered list.** `submit_signed_attestation`
+   requires the proof's public keys to equal the registered list, position-by-position.
+   An attestation whose signer keys are not exactly the registered keys → `Error #10`.
 
-### On-chain
+So an omitting issuer CAN still build a valid proof over a substituted key set (it
+signs its own filler leaf), but the on-chain pin rejects it because the filler key
+at slot C ≠ the registered C key. Non-omission is enforced ON-CHAIN, tied to a set
+the issuer cannot author.
 
-`submit_signed_attestation(proof, [root, total, reserves, pubkeyHash, epoch])`:
-verifies the Groth16 proof on-chain, then requires `pubkeyHash == registered_set`
-(the commitment published once via `set_registered_set`, reserve-holder
-authorized), then binds reserves to the live balance and requires holder control
-(UP2 `require_auth`). The stored attestation carries `non_omission_in_circuit =
-true`.
+### Testnet demonstration
 
-Testnet result (`get_attestation` after tx `567a09bc…`): `non_omission_in_circuit:
-true`, `control_proven: true`, `reserves = 0x7530 = 30000`, `total_liabilities =
-0x6d60 = 28000`, root `246090276dcf…`, registered set commitment
-`12f1e2a3134735f63679a95463e6238908083047585534013da3b44d6e3f8e6d`.
+- Four customers self-registered (`por-cust-a..d`), `registered_key_count() = 4`.
+- HONEST `submit_signed_attestation` → success; `get_attestation()` (read right
+  after) returned `non_omission_in_circuit: true`, `control_proven: true`,
+  `reserves = 0x7530 = 30000`, `total = 0x6d60 = 28000`, `signed_epoch() = 0`. Tx
+  `cec46e6c…`, ledger 3396983, Horizon `successful=true`.
+- OMISSION proof (dropped C, issuer filler key in slot C — a valid Groth16 proof)
+  → `Error #10` on-chain. `is_registered_key(filler_key)` returns `false`.
 
-### Negative test — omission and forgery are UNPROVABLE (the crux)
+### Trust model (honest)
 
-`scripts/prove_signed.sh` (captured in `logs/signed_prove_run.log`):
+Non-omission now reduces to: each customer performs a **one-time self-registration**
+of their key (a tx they sign), and the registered list is public and issuer-
+uncontrollable. Given that, an attestation missing a registered customer is rejected
+on-chain. **Single-contributor-trusted-setup caveat:** the Groth16 phase-2 setup is
+a disclosed single contribution, so a MALICIOUS setup could forge a proof for any
+statement (including a false key set); production needs a multi-party ceremony.
+Phase-1 is the public Hermez ptau.
 
-```
-POSITIVE: honest signed book (4 in-circuit EdDSA sigs)  -> snarkJS: OK!  VERIFIED
-POSITIVE: user C inclusion vs signed root               -> snarkJS: OK!  VERIFIED
-NEGATIVE: OMISSION (drop registered user C, keep published pubkeyHash)
-          -> Assert Failed. SignedSolvency line 135  (the pubkeyHash pin)
-          -> REJECTED: no witness exists, so no proof can be produced
-NEGATIVE: FORGERY (flip a bit of user C's signature)
-          -> Assert Failed. EdDSAPoseidonVerifier ForceEqualIfEnabled
-          -> REJECTED: no witness exists, so no proof can be produced
-SIGNED SUMMARY: pass=4 fail=0
-```
-
-The omission attempt fails at the `pubkeyHash` pin: even substituting a *validly
-signed* non-registered account cannot match the published registered-set
-commitment. The forgery fails inside `EdDSAPoseidonVerifier`. Both are constraint
-failures at witness generation, i.e. **no proof exists** — the strongest possible
-sense of "unprovable".
-
-### Trust model (now sharpened)
-
-Non-omission is no longer a bulletin-board/user-vigilance property. It reduces to a
-**one-time registration** assumption: the registered-key-set commitment
-`pubkeyHash` is published on-chain (`registered_set`), and each customer confirms —
-once — that their Baby-JubJub key is a member of the committed set. Given that, the
-SNARK guarantees every registered customer is in the attested root, with no
-per-epoch vigilance. Remaining honest caveats: the registered-set commitment must
-be public and governance-published (here reserve-holder authorized); and Groth16
-phase-2 is single-contributor (production needs an MPC ceremony).
-
-The prior on-chain-ed25519 scheme (Stellar-key signatures re-checked by the
-contract, `register_signed_leaves`/`verify_signed_claim`) is retained and still
-passes its tests; it is the weaker, vigilance-based tier. UPGRADE 1 here is the
-cryptographic tier that supersedes it.
+The prior on-chain-ed25519 tier (`register_signed_leaves` / `verify_signed_claim`,
+Stellar-key signatures re-checked by the contract) is retained and still passes its
+tests; it is the weaker, vigilance-based tier that this fix supersedes.
 
 ---
 
-## UPGRADE 2 — Multi-asset / multi-holder reserves
+## FIX 2 — Multi-holder, same-unit reserves (no issuer-set price)
 
-### Design
+`ReserveLeg` still carries `scale_num/scale_den`, but `set_reserve_legs` now rejects
+any non-1:1 scale (`Error #13`): an issuer can no longer inflate a worthless token's
+contribution with an arbitrary price. The feature is now honestly **multi-holder,
+same-unit aggregation** — every leg's token must be denominated in the same unit as
+the declared reserves (e.g. several USDC accounts). `aggregate_reserves()` sums the
+live balances directly; overflow is an explicit `Error #15`, never a silent fallback.
 
-Generalize the reserve binding from one (holder, token) to a list of legs. New
-Soroban types + methods (no circuit change — the single `reserves` public signal
-is bound to the aggregate):
+### Testnet demonstration
 
-- `ReserveLeg { holder, token, scale_num, scale_den }` — contribution =
-  `balance(holder, token) * scale_num / scale_den`, a per-asset price/units factor.
-- `set_reserve_legs(legs)` — reserve-holder (governance) authorized.
-- `aggregate_reserves()` — sums LIVE scaled balances across all legs, cross-contract.
-- `submit_multi_attestation(proof, [root, total, reserves])` — verifies the base
-  solvency proof, requires **every leg holder to authorize** (`require_auth` per
-  holder = control of ALL reserve accounts), and enforces `reserves <= Σ scaled
-  live balances`.
+- `set_reserve_legs` with `scale 2/1` → `Error #13` (rejected).
+- `set_reserve_legs` with a 1:1 leg (`zk-reserve`, USDC) → tx `b124a9c3…`.
+- `aggregate_reserves()` = 189140. `submit_multi_attestation` (base solvency proof,
+  reserves 189140) → tx `f8631c70…`, ledger 3396986, event `attest/multi`,
+  aggregate 189140, `leg_count 1`. `successful=true`.
 
-### Testnet result
+### Trust model + NOT-YET
 
-Two legs, both held by `zk-reserve`, across two assets:
-`USDC 189140 × 1/1` + `ZKB 50000 × 2/1`. `aggregate_reserves()` returned
-**289140**. `submit_multi_attestation` (tx `aeb8aa6d…`) stored:
-`aggregate_reserves = 289140`, `leg_count = 2`, `reserves = 0x2e2d4 = 189140`,
-`total_liabilities = 0x2cf4c = 184140`. The single declared reserves figure is
-backed by real, live balances summed across two distinct on-chain assets.
-
-Unit tests (real SAC token balances): `multi_asset_reserves_aggregate_across_holders_and_assets`
-(two holders + two tokens + scale, aggregate 200000), `..._rejected_when_aggregate_below_declared`
-(#5 ReserveUnbacked), `..._require_control_of_every_leg` (per-holder `require_auth`).
-
-### Honest caveat
-
-The testnet demo used one controlling holder across two assets (single-signer, to
-avoid multi-party CLI auth signing). Multi-**holder** control — every distinct leg
-holder must independently authorize — is exercised in the unit test
-`multi_asset_reserves_require_control_of_every_leg` with two separate holders. The
-contract enforces it identically on-chain (a per-leg `require_auth`); a testnet
-multi-holder tx just needs each holder's auth-entry signature.
+Backing = sum of live, same-unit, controlled balances (each leg holder `require_auth`s).
+This is a fact about chain state, not a prover assertion. **Cross-asset** backing
+(different tokens at real prices) needs an on-chain oracle: **Reflector** (Stellar's
+oracle) is the intended integration and is NOT-YET wired — deliberately, rather than
+keep an issuer-set price that fakes soundness.
 
 ---
 
-## UPGRADE 3 — Concentration / risk limits (beats R>=L PoR)
+## FIX 3 — Concentration cap is PER-LEAF (honest downgrade)
 
-### Design
+The risk circuit proves, per leaf, `balance_i * 10000 <= maxConcBps * totalLiabilities`,
+and `reserves * 10000 >= minCollBps * totalLiabilities`. Both bounds are public.
 
-`circuits/lib/risk_solvency_tpl.circom` proves portfolio HEALTH in zero knowledge,
-on top of solvency:
+**Honest scope:** the concentration cap is **per-LEAF, not per-customer.** The risk
+circuit's leaves are not bound to registered customer keys, so a whale can SPLIT its
+balance across several leaves to stay under the per-leaf cap. A sound per-customer cap
+requires FIX 1's keyed leaves (one keyed leaf per registered customer, keys pinned
+on-chain) merged into the risk circuit, or balances aggregated per key before the
+test. That merge is **NOT-YET**. The claim has been downgraded everywhere (contract
+`RiskAttestation` doc, `submit_risk_attestation` doc, and the circuit template header)
+so nothing overclaims per-customer concentration. Min-collateralization is unaffected
+and remains sound.
 
-- **Concentration cap** — for every leaf, `balance_i * 10000 <= maxConcBps *
-  totalLiabilities`. No single customer may exceed `maxConcBps` basis-points of the
-  book (defends against a "solvent" book that is really one whale).
-- **Min collateralization** — `reserves * 10000 >= minCollBps * totalLiabilities`.
-  An over-collateralization buffer beyond `R>=L`.
+---
 
-Both bounds are PUBLIC inputs, so the proof publicly commits to the limits it
-satisfies. On-chain `submit_risk_attestation` stores them in a `RiskAttestation`.
+## FIX 4 — Freshness / replay
 
-### Testnet result
+`submit_signed_attestation` reads the circuit `epoch` (a public input each customer's
+signature is bound to) and requires it to be **strictly greater** than the last
+accepted signed epoch (stored in `DataKey::SignedEpoch`, exposed via `signed_epoch()`).
+Replaying a stale proof with an old epoch → `Error #14`. Demonstrated: submitting the
+honest proof twice — the second (same epoch 0) is rejected `#14`.
 
-Healthy book: 8 diversified accounts, total 108000, max single 15.7% < 40% cap,
-reserves 118800 = 110% > 105% min. `submit_risk_attestation` (tx `f9dac6ea…`)
-stored `max_conc_bps = 4000`, `min_coll_bps = 10500`, `reserves = 0x1d010 = 118800`,
-`total_liabilities = 0x1a5e0 = 108000`.
+`submit_risk_attestation` and `submit_multi_attestation` now also write `DataKey::Latest`,
+so `verify_inclusion` always binds to the current certified-solvent root (closes M2).
 
-### Negative test — a violating book is UNPROVABLE
+---
 
-`scripts/gen_risk_input.js` + witness calc:
+## FIX 5 — Canonical range, secret hygiene, dead code, explicit overflow
 
-```
-POSITIVE healthy diversified book                 -> snarkJS: OK!  VERIFIED
-NEGATIVE concentration breach (whale = 60% > 40%) -> Assert Failed, RiskSolvency line 97  (concentration cap)  UNPROVABLE
-NEGATIVE under-collateralized (102% < 105% min)   -> Assert Failed, RiskSolvency line 104 (min collateral)     UNPROVABLE
-```
-
-A concentrated or thinly-collateralized book produces no witness, so no on-chain
-proof can exist to submit. On-chain we additionally reject a tampered proof
-(`risk_tampered_proof_is_rejected`).
+- **Canonical field elements (M3):** every Groth16 public signal is checked `< r`
+  (BN254 scalar modulus) before it reaches `g1_mul`; a non-canonical encoding →
+  `Error #16`. Applied to all four proof-consuming entrypoints and to
+  `register_customer_key`.
+- **Secret hygiene (H2):** `frontend/README.md` now instructs `ISSUER_SECRET` in
+  `frontend/.env.local` only (server-side, non-`NEXT_PUBLIC_`, never pasted into a
+  UI field). The frontend already signs server-side; the README now matches.
+- **Dead ternary (L1):** `app/issuer/page.tsx` total reducer simplified (the
+  `a.balance < 0n ? a.balance : a.balance` no-op is gone).
+- **Explicit overflow (L2):** multi-asset aggregation returns `Error #15` on i128
+  overflow instead of a silent saturating fallback.
 
 ---
 
@@ -231,37 +223,30 @@ proof can exist to submit. On-chain we additionally reject a tampered proof
 
 ```bash
 NODE=/Users/kamal/.nvm/versions/node/v23.10.0/bin/node
-# base circuits + ptau (2^15); 2^16 ptau fetched on demand for signed_solvency
+# base circuits + ptau (2^15)
 bash scripts/build.sh
-# UPGRADE 1 (in-circuit EdDSA): gen inputs, setup, prove honest + negatives
-$NODE scripts/gen_signed_incircuit.js
-#   (groth16 setup signed_solvency with ptau/powersOfTau28_hez_final_16.ptau)
-bash scripts/prove_signed.sh            # pass=4 fail=0
+# FIX 1 signed circuit: compile + 2^16 setup + prove honest + omission
+bash scripts/build_signed.sh
+bash scripts/prove_signed.sh            # honest + omission verify; forgery unprovable
 $NODE contracts/scripts/convert_signed.js
-# UPGRADE 3 (risk limits)
-$NODE scripts/gen_risk_input.js
-#   (groth16 setup risk_solvency with ptau/powersOfTau28_hez_final_15.ptau, then prove)
-$NODE contracts/scripts/convert_risk.js
-# contract: 23 tests
-cd contracts && cargo test -p proof-of-reserves && stellar contract build
-# testnet demos (source zk-reserve so the holder authorizes)
+# contract: 25 tests + wasm
+cd contracts && cargo test -p proof-of-reserves && stellar contract build && cd ..
+# testnet (fresh instance): customers self-register, honest passes,
+#   omission #10 + replay #14 rejected
 CONTRACT=<id> bash scripts/testnet_signed_demo.sh
-CONTRACT=<id> bash scripts/testnet_risk_demo.sh
-# UPGRADE 2 multi-asset: deploy a 2nd SAC, mint to zk-reserve, set legs, submit
 ```
 
 ## Honest blockers / NOT-YET
 
-- **Trusted setup** — Groth16 phase-2 is single-contributor (disclosed
-  non-ceremony). Production needs a multi-party ceremony. Phase-1 is the public
-  Hermez ptau.
-- **Registered-set governance (UP1)** — the `pubkeyHash` commitment is published by
-  a reserve-holder-authorized call. A production system would publish it through a
-  governance/registry process customers can independently audit; the cryptographic
-  completeness guarantee is unchanged given a correct published commitment.
-- **Multi-holder testnet tx (UP2)** — demonstrated on-chain with one holder across
-  two assets; multi-holder control is unit-tested. A multi-holder on-chain tx needs
-  each holder's auth-entry signature (straightforward, not done here to keep the CLI
-  demo single-signer).
-- **Segregation** — control (`require_auth`) is proven; segregated/unencumbered
-  custody is not (control != segregation).
+- **Trusted setup** — Groth16 phase-2 is single-contributor (disclosed non-ceremony).
+  A malicious setup can forge proofs. Production needs an MPC ceremony. Phase-1 is the
+  public Hermez ptau. This caveat applies to EVERY "cannot forge / cannot omit" claim.
+- **Cross-asset reserves (FIX 2)** — only same-unit (1:1) aggregation is supported.
+  Real multi-asset backing needs a Reflector oracle integration (not yet wired).
+- **Per-customer concentration (FIX 3)** — the risk cap is per-leaf; per-customer needs
+  FIX 1's keyed leaves merged into the risk circuit.
+- **Fixed customer count (FIX 1)** — the demo signed circuit is depth 2 (exactly 4
+  registered customers). A production system parameterizes depth and supports dynamic
+  membership (add/remove) with a re-proof per epoch.
+- **Segregation** — control (`require_auth`) is proven; segregated/unencumbered custody
+  is not (control != segregation).

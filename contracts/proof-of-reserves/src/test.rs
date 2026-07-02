@@ -388,22 +388,39 @@ fn forged_signed_leaf_is_rejected_on_chain() {
 }
 
 // ===== UPGRADE 1 (STRONGEST FORM): IN-CIRCUIT EdDSA non-omission =====
+// ===== FIX 1: customer-self-registered keys, pinned on-chain =====
 
-/// Honest path: publish the registered-set commitment, then a signed_solvency
+/// Every customer self-registers their Baby-JubJub key (== the honest proof's
+/// public signer keys) under a distinct authorizing address.
+fn register_all_keys(env: &Env, client: &ProofOfReservesClient) {
+    for i in 0..4usize {
+        let customer = Address::generate(env);
+        client.register_customer_key(
+            &customer,
+            &BytesN::from_array(env, &ifx::REGISTERED_AX[i]),
+            &BytesN::from_array(env, &ifx::REGISTERED_AY[i]),
+        );
+    }
+}
+
+/// Honest path: the four customers self-register their keys, then a signed_solvency
 /// proof — whose SNARK verified every customer's Baby-JubJub EdDSA signature and
-/// pinned the signer-key multiset to `pubkeyHash` — verifies on-chain and stores
+/// whose PUBLIC signer keys equal the registered list — verifies on-chain and stores
 /// an attestation flagged `non_omission_in_circuit = true`. Completeness of
-/// liabilities is now enforced by the proof itself, not by user vigilance.
+/// liabilities is enforced by the proof plus the on-chain key pin, not user vigilance.
 #[test]
 fn in_circuit_signed_solvency_verifies_and_flags_non_omission() {
     let env = Env::default();
     env.ledger().set_timestamp(1_700_000_000);
     let (client, _h) = setup(&env, SIGNED_RESERVES);
 
-    // Publish the registered customer key-set commitment (public signal 3).
-    let registered = BytesN::from_array(&env, &ifx::REGISTERED_PUBKEY_HASH);
-    client.set_registered_set(&registered);
-    assert_eq!(client.registered_set().unwrap(), registered);
+    register_all_keys(&env, &client);
+    assert_eq!(client.registered_key_count(), 4);
+    // Any customer can confirm their key is in the on-chain list.
+    assert!(client.is_registered_key(
+        &BytesN::from_array(&env, &ifx::REGISTERED_AX[2]),
+        &BytesN::from_array(&env, &ifx::REGISTERED_AY[2]),
+    ));
 
     let proof = BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_PROOF);
     let signals = public_vec(&env, &ifx::SIGNED_SOLVENCY_PUBLIC);
@@ -415,31 +432,33 @@ fn in_circuit_signed_solvency_verifies_and_flags_non_omission() {
     assert!(att.control_proven);
     assert_eq!(att.bound_reserves, SIGNED_RESERVES);
     assert_eq!(att.root_hash, BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_PUBLIC[0]));
+    // Freshness counter advanced to the circuit epoch (0).
+    assert_eq!(client.signed_epoch(), Some(0));
 }
 
-/// A signed_solvency proof whose `pubkeyHash` does NOT match the published
-/// registered set (an omission/substitution attempt) is rejected on-chain with
-/// `RegisteredSetMismatch` (#10). This is the on-chain half of non-omission: even
-/// a perfectly valid proof over a DIFFERENT (smaller) key set cannot be stored.
+/// OMISSION rejected on-chain: the four customers are registered, then the issuer
+/// submits a VALID proof that dropped registered customer C and substituted its own
+/// filler key in slot C. The proof verifies (all four in-circuit signatures check),
+/// but its public slot-C key does not match the registered C key, so the contract's
+/// key pin rejects it with `RegisteredSetMismatch` (#10). The issuer cannot omit a
+/// registered customer.
 #[test]
 #[should_panic(expected = "Error(Contract, #10)")]
-fn in_circuit_signed_solvency_wrong_registered_set_is_rejected() {
+fn in_circuit_omission_is_rejected_on_chain() {
     let env = Env::default();
     let (client, _h) = setup(&env, SIGNED_RESERVES);
+    register_all_keys(&env, &client);
 
-    // Publish a registered set that differs from the proof's committed pubkeyHash.
-    client.set_registered_set(&BytesN::from_array(&env, &ifx::WRONG_PUBKEY_HASH));
-
-    let proof = BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_PROOF);
-    let signals = public_vec(&env, &ifx::SIGNED_SOLVENCY_PUBLIC);
+    let proof = BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_OMITTED_PROOF);
+    let signals = public_vec(&env, &ifx::SIGNED_SOLVENCY_OMITTED_PUBLIC);
     client.submit_signed_attestation(&proof, &signals); // must panic #10
 }
 
-/// Submitting an in-circuit proof before the registered set is published is
-/// rejected (`RegisteredSetNotSet`, #11): the completeness pin must exist first.
+/// Submitting before the full customer key list is self-registered is rejected
+/// (`RegisteredSetNotSet`, #11): the completeness pin must exist first.
 #[test]
 #[should_panic(expected = "Error(Contract, #11)")]
-fn in_circuit_signed_solvency_without_registered_set_panics() {
+fn in_circuit_signed_solvency_without_registered_keys_panics() {
     let env = Env::default();
     let (client, _h) = setup(&env, SIGNED_RESERVES);
 
@@ -449,17 +468,33 @@ fn in_circuit_signed_solvency_without_registered_set_panics() {
 }
 
 /// A tampered in-circuit proof (A point swapped for C) fails the on-chain pairing
-/// check, so nothing is stored even though the registered set is published.
+/// check, so nothing is stored even though the keys are registered.
 #[test]
 #[should_panic]
 fn in_circuit_signed_solvency_tampered_proof_is_rejected() {
     let env = Env::default();
     let (client, _h) = setup(&env, SIGNED_RESERVES);
-    client.set_registered_set(&BytesN::from_array(&env, &ifx::REGISTERED_PUBKEY_HASH));
+    register_all_keys(&env, &client);
 
     let proof = BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_PROOF_TAMPERED);
     let signals = public_vec(&env, &ifx::SIGNED_SOLVENCY_PUBLIC);
     client.submit_signed_attestation(&proof, &signals); // must panic (InvalidSolvencyProof)
+}
+
+/// FIX 4 freshness: replaying the SAME signed proof (same circuit epoch) after it
+/// was accepted is rejected with `StaleEpoch` (#14). A stale proof cannot be reused
+/// to re-show old liabilities.
+#[test]
+#[should_panic(expected = "Error(Contract, #14)")]
+fn in_circuit_stale_epoch_replay_is_rejected() {
+    let env = Env::default();
+    let (client, _h) = setup(&env, SIGNED_RESERVES);
+    register_all_keys(&env, &client);
+
+    let proof = BytesN::from_array(&env, &ifx::SIGNED_SOLVENCY_PROOF);
+    let signals = public_vec(&env, &ifx::SIGNED_SOLVENCY_PUBLIC);
+    client.submit_signed_attestation(&proof, &signals); // epoch 0 accepted
+    client.submit_signed_attestation(&proof, &signals); // replay epoch 0 -> #14
 }
 
 // ===== UPGRADE 3: CONCENTRATION / RISK LIMITS =====
@@ -512,8 +547,8 @@ fn new_token(env: &Env, holder: &Address, amount: i128) -> Address {
 }
 
 /// The single ZK-declared reserves figure (189140) is backed by the AGGREGATE of
-/// TWO reserve legs across TWO holders and TWO assets, with a per-asset scale.
-/// Leg A: holder_a, token_a, 100000 @ 1x. Leg B: holder_b, token_b, 50000 @ 2x.
+/// TWO SAME-UNIT reserve legs across TWO holders (FIX 2: 1:1 only, no issuer-set
+/// price). Leg A: holder_a, token_a, 100000. Leg B: holder_b, token_b, 100000.
 /// Aggregate = 100000 + 100000 = 200000 >= 189140. Both holders authorize.
 #[test]
 fn multi_asset_reserves_aggregate_across_holders_and_assets() {
@@ -532,16 +567,16 @@ fn multi_asset_reserves_aggregate_across_holders_and_assets() {
     let holder_a = Address::generate(&env);
     let holder_b = Address::generate(&env);
     let token_a = new_token(&env, &holder_a, 100_000);
-    let token_b = new_token(&env, &holder_b, 50_000);
+    let token_b = new_token(&env, &holder_b, 100_000);
 
     let legs = vec![
         &env,
         ReserveLeg { holder: holder_a.clone(), token: token_a, scale_num: 1, scale_den: 1 },
-        ReserveLeg { holder: holder_b.clone(), token: token_b, scale_num: 2, scale_den: 1 },
+        ReserveLeg { holder: holder_b.clone(), token: token_b, scale_num: 1, scale_den: 1 },
     ];
     client.set_reserve_legs(&legs);
 
-    // aggregate = 100000*1 + 50000*2 = 200000.
+    // aggregate = 100000 + 100000 = 200000 (same-unit 1:1).
     assert_eq!(client.aggregate_reserves(), 200_000);
 
     let proof = BytesN::from_array(&env, &fx::SOLVENCY_PROOF);
@@ -614,4 +649,28 @@ fn multi_asset_reserves_require_control_of_every_leg() {
     client
         .set_auths(&[])
         .submit_multi_attestation(&proof, &signals); // must panic at holder_b.require_auth
+}
+
+/// FIX 2: a non-1:1 scale (an issuer-set price) is rejected by `set_reserve_legs`
+/// with `BadReserveLeg` (#13). Only same-unit aggregation is allowed; an issuer
+/// cannot mint a worthless token and scale it up to fake backing.
+#[test]
+#[should_panic(expected = "Error(Contract, #13)")]
+fn non_unit_scale_reserve_leg_is_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let sac_admin = Address::generate(&env);
+    let base_sac = env.register_stellar_asset_contract_v2(sac_admin);
+    let gov = Address::generate(&env);
+    let id = env.register(ProofOfReserves, (gov.clone(), base_sac.address()));
+    let client = ProofOfReservesClient::new(&env, &id);
+
+    let holder = Address::generate(&env);
+    let token = new_token(&env, &holder, 100_000);
+    let legs = vec![
+        &env,
+        ReserveLeg { holder, token, scale_num: 2, scale_den: 1 }, // issuer-set price
+    ];
+    client.set_reserve_legs(&legs); // must panic #13
 }

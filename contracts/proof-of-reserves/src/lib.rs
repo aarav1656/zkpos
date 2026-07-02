@@ -33,9 +33,9 @@ mod vk_data {
     include!("vk_data.rs");
 }
 
-// Compile-time VK for the IN-CIRCUIT EdDSA signed-solvency circuit (UPGRADE 1
-// strongest form). 5 public signals: [rootHash, totalLiabilities, reserves,
-// pubkeyHash, epoch].
+// Compile-time VK for the IN-CIRCUIT EdDSA signed-solvency circuit (UPGRADE 1 +
+// FIX 1). 12 public signals: [rootHash, totalLiabilities, reserves, epoch,
+// Ax[0..3], Ay[0..3]] — each leaf's signer key is public and pinned on-chain.
 #[allow(dead_code)]
 mod signed_vk_data {
     include!("signed_vk_data.rs");
@@ -48,13 +48,30 @@ mod risk_vk_data {
     include!("risk_vk_data.rs");
 }
 
+/// Number of leaves in the fixed-size signed_solvency demo circuit (depth 2).
+/// The customer-self-registered key list must hold EXACTLY this many keys, one
+/// per leaf, for a signed attestation to be verifiable.
+const SIGNED_SOLVENCY_LEAVES: u32 = 4;
+
 /// Number of public signals each circuit exposes.
 const SOLVENCY_N_PUBLIC: u32 = 3;
 const INCLUSION_N_PUBLIC: u32 = 2;
-/// signed_solvency exposes [rootHash, totalLiabilities, reserves, pubkeyHash, epoch].
-const SIGNED_SOLVENCY_N_PUBLIC: u32 = 5;
+/// signed_solvency (FIX 1) exposes each leaf's signer key as a PUBLIC input so
+/// the contract can pin it against the customer-self-registered list:
+///   [rootHash, totalLiabilities, reserves, epoch, Ax[0..3], Ay[0..3]]
+/// = 4 scalars + 4 Ax + 4 Ay = 12 public signals.
+const SIGNED_SOLVENCY_N_PUBLIC: u32 = 4 + 2 * SIGNED_SOLVENCY_LEAVES;
 /// risk_solvency exposes [rootHash, totalLiabilities, reserves, maxConcBps, minCollBps].
 const RISK_SOLVENCY_N_PUBLIC: u32 = 5;
+
+/// BN254 scalar field modulus r (big-endian). Every Groth16 public signal must
+/// be a canonical field element `< r`; a non-reduced 32-byte value could alias a
+/// canonical one through the host's silent mod-reduction (adversarial-audit M3).
+/// r = 21888242871839275222246405745257275088548364400416034343698204186575808495617.
+const BN254_FR_MODULUS: [u8; 32] = [
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+];
 
 /// A stored solvency attestation. Its mere existence proves the contract
 /// verified the Groth16 proof on-chain (submit panics on an invalid proof)
@@ -93,21 +110,28 @@ pub struct Attestation {
     pub control_proven: bool,
     /// `true` iff this attestation came from `submit_signed_attestation`, i.e. the
     /// Groth16 proof verified EVERY customer's Baby-JubJub EdDSA signature INSIDE
-    /// the circuit and pinned the signer-key multiset to the registered-set
-    /// commitment (`pubkey_hash`). When true, liabilities-completeness is enforced
-    /// cryptographically by the proof itself: the attested root provably contains
-    /// exactly the registered customers, no omissions, no fabricated leaves. See
-    /// UPGRADE 1 (in-circuit EdDSA). `false` for a plain `submit_attestation`.
+    /// the circuit AND the proof's public signer keys were pinned, position-by-
+    /// position, to the CUSTOMER-self-registered on-chain key list (FIX 1). When
+    /// true, liabilities-completeness is enforced by the proof plus the on-chain key
+    /// pin: the attested root provably contains exactly the registered customers, no
+    /// omissions, no fabricated leaves (subject to the single-contributor trusted-
+    /// setup caveat). `false` for a plain `submit_attestation`.
     pub non_omission_in_circuit: bool,
 }
 
 /// A risk-limited solvency attestation (UPGRADE 3). Its existence proves the
 /// contract verified a Groth16 proof that the whole book is solvent AND that it
 /// additionally satisfies portfolio-health limits proven IN THE CIRCUIT:
-///   * no single customer exceeds `max_conc_bps` basis-points of liabilities, and
+///   * no single LEAF exceeds `max_conc_bps` basis-points of liabilities, and
 ///   * reserves are at least `min_coll_bps` basis-points of liabilities.
-/// Beats a plain R>=L attestation: a concentrated or thinly-collateralized book
-/// is unprovable, so no such attestation can exist.
+/// Beats a plain R>=L attestation: a leaf-concentrated or thinly-collateralized
+/// book is unprovable, so no such attestation can exist.
+///
+/// HONEST SCOPE (adversarial-audit FIX 3): the concentration cap is PER-LEAF, not
+/// per-customer. The risk circuit's leaves are not bound to registered customer
+/// keys, so a whale could split its balance across several leaves to stay under
+/// the per-leaf cap. Per-CUSTOMER concentration needs the signed-solvency circuit's
+/// keyed leaves (FIX 1) folded into the risk circuit; that is NOT-YET (see docs).
 #[contracttype]
 #[derive(Clone)]
 pub struct RiskAttestation {
@@ -217,6 +241,18 @@ pub struct SignedRegistry {
     pub leaves: Vec<BytesN<32>>,
 }
 
+/// One customer-self-registered Baby-JubJub public key (FIX 1). Appended to the
+/// on-chain ordered registered-key list by the customer UNDER THEIR OWN
+/// `require_auth`, so the issuer can neither author nor alter the set.
+#[contracttype]
+#[derive(Clone, PartialEq)]
+pub struct CustomerKey {
+    /// Baby-JubJub public key x, 32-byte big-endian BN254 field element.
+    pub ax: BytesN<32>,
+    /// Baby-JubJub public key y.
+    pub ay: BytesN<32>,
+}
+
 #[contracttype]
 enum DataKey {
     /// Latest verified attestation.
@@ -227,10 +263,15 @@ enum DataKey {
     Config,
     /// Latest per-epoch signed-leaf registry (UPGRADE 1, on-chain ed25519).
     Registry,
-    /// Poseidon commitment to the registered customer Baby-JubJub key set — the
-    /// published set every in-circuit signed-solvency proof is checked against
-    /// (UPGRADE 1 in-circuit EdDSA).
-    RegisteredSet,
+    /// Ordered list of CUSTOMER-self-registered Baby-JubJub public keys (FIX 1).
+    /// Each entry was appended by the customer under their own `require_auth`;
+    /// every in-circuit signed-solvency proof is pinned, position-by-position,
+    /// against this list so the issuer cannot omit a registered customer.
+    RegisteredKeys,
+    /// Highest circuit `epoch` accepted by `submit_signed_attestation` (FIX 4).
+    /// A new signed attestation must carry a strictly greater epoch, so a stale
+    /// proof cannot be replayed to show old (smaller) liabilities.
+    SignedEpoch,
     /// Latest risk-limited attestation (UPGRADE 3).
     RiskLatest,
     /// Multi-asset / multi-holder reserve legs (UPGRADE 2).
@@ -266,17 +307,28 @@ pub enum Error {
     BadSignedLeaf = 8,
     /// `register_signed_leaves` was called with an empty leaf set.
     EmptyRegistry = 9,
-    /// A signed-solvency proof's `pubkeyHash` did not equal the published
-    /// registered-customer-set commitment: the proof was built over a DIFFERENT
-    /// key set (an omission/substitution attempt). Rejected (UPGRADE 1 in-circuit).
+    /// A signed-solvency proof's public signer keys did not match the ordered
+    /// customer-self-registered key list, position-by-position: the proof was
+    /// built over a DIFFERENT key set (an omission/substitution attempt).
+    /// Rejected on-chain (FIX 1).
     RegisteredSetMismatch = 10,
-    /// `submit_signed_attestation` was called before the registered-customer-set
-    /// commitment was published via `set_registered_set`.
+    /// `submit_signed_attestation` was called before the full customer key list
+    /// was self-registered (wrong count of registered keys).
     RegisteredSetNotSet = 11,
     /// Multi-asset reserve legs were never configured (UPGRADE 2).
     NoReserveLegs = 12,
-    /// A reserve leg carried a non-positive scale denominator/numerator.
+    /// A reserve leg carried a non-1:1 scale (FIX 2: same-unit aggregation only)
+    /// or a non-positive scale component.
     BadReserveLeg = 13,
+    /// A signed attestation's circuit `epoch` was not strictly greater than the
+    /// last accepted signed epoch: a stale/replayed proof (FIX 4).
+    StaleEpoch = 14,
+    /// Aggregating multi-asset reserve legs overflowed i128 (FIX 5: explicit,
+    /// never a silent saturating fallback).
+    ReserveOverflow = 15,
+    /// A Groth16 public signal was not a canonical BN254 field element (`>= r`),
+    /// so it could alias a canonical value via silent mod-reduction (FIX 5 / M3).
+    NonCanonicalSignal = 16,
 }
 
 fn map_g16(e: groth16::Groth16Error) -> Error {
@@ -384,6 +436,26 @@ fn ge_be(a: &BytesN<32>, b: &BytesN<32>) -> bool {
     true
 }
 
+/// True iff `b` is a canonical BN254 scalar-field element (`b < r`). A public
+/// signal that is `>= r` is NOT canonical: the host silently reduces it mod r
+/// during `g1_mul`, so a non-canonical encoding could alias a canonical value.
+/// Rejecting non-canonical signals closes that aliasing (M3).
+fn is_canonical_fr(b: &BytesN<32>) -> bool {
+    let modulus = BytesN::from_array(b.env(), &BN254_FR_MODULUS);
+    !ge_be(b, &modulus)
+}
+
+/// Panic `MalformedPublicInputs` if any public signal is not a canonical field
+/// element (`>= r`). Called at the top of every proof-consuming entrypoint,
+/// before the field elements reach `g1_mul`.
+fn assert_canonical_signals(env: &Env, signals: &Vec<BytesN<32>>) {
+    for s in signals.iter() {
+        if !is_canonical_fr(&s) {
+            panic_with_error!(env, Error::NonCanonicalSignal);
+        }
+    }
+}
+
 #[contract]
 pub struct ProofOfReserves;
 
@@ -425,6 +497,7 @@ impl ProofOfReserves {
         if public_signals.len() != SOLVENCY_N_PUBLIC {
             panic_with_error!(&env, Error::MalformedPublicInputs);
         }
+        assert_canonical_signals(&env, &public_signals);
 
         let vk = solvency_vk(&env);
         let parsed = Groth16Proof::from_bytes(&env, &proof);
@@ -523,6 +596,7 @@ impl ProofOfReserves {
         if public_signals.len() != INCLUSION_N_PUBLIC {
             panic_with_error!(&env, Error::MalformedPublicInputs);
         }
+        assert_canonical_signals(&env, &public_signals);
 
         let store = env.storage().persistent();
         let latest: Attestation = match store.get(&DataKey::Latest) {
@@ -691,58 +765,121 @@ impl ProofOfReserves {
     }
 
     // ===== UPGRADE 1 (STRONGEST FORM): IN-CIRCUIT EdDSA non-omission =====
+    // ===== FIX 1: customer-verifiable, issuer-uncontrollable registered set ===
 
-    /// Publish the commitment to the registered customer key set — the Poseidon
-    /// hash `Poseidon(Ax_0,Ay_0,...,Ax_{n-1},Ay_{n-1})` over every registered
-    /// customer's Baby-JubJub public key, in the canonical order. Every future
-    /// `submit_signed_attestation` proof must carry exactly this `pubkeyHash`, so
-    /// this one on-chain value is what makes omission impossible: a solvency proof
-    /// built over any other key set (dropping or swapping a customer) fails the
-    /// pinned-hash check.
+    /// A customer SELF-REGISTERS their Baby-JubJub public key into the on-chain
+    /// ordered key list, under THEIR OWN authorization (`customer.require_auth()`).
     ///
-    /// Requires the reserve holder's authorization (governance), and is published
-    /// on-chain so anyone can confirm their key is inside the committed set. The
-    /// trust assumption reduces to: the registered-set commitment is public and
-    /// each customer verifies their key is a member (a one-time registration
-    /// check), NOT the per-epoch vigilance the on-chain-ed25519 scheme needs.
-    pub fn set_registered_set(env: Env, pubkey_hash: BytesN<32>) {
-        let config: ReserveConfig = match env.storage().instance().get(&DataKey::Config) {
-            Some(c) => c,
-            None => panic_with_error!(&env, Error::NotConfigured),
-        };
-        config.reserve_holder.require_auth();
-        env.storage()
-            .persistent()
-            .set(&DataKey::RegisteredSet, &pubkey_hash);
+    /// This closes the non-omission circularity: previously the ISSUER published a
+    /// single `pubkeyHash` under its own auth, so it could commit to `Poseidon(keys
+    /// of the subset it wanted)` and prove solvency over that subset, silently
+    /// omitting a customer. Now the issuer never authors the set. Each customer
+    /// appends their own key, and every `submit_signed_attestation` proof is pinned
+    /// position-by-position against this list: an attestation whose signer keys are
+    /// not exactly the registered keys is rejected on-chain.
+    ///
+    /// Idempotent: re-registering an already-present key is a no-op. Returns the
+    /// current registered-key count. The `customer` address is the authorizing
+    /// party (a customer's Stellar account); `(ax, ay)` is the customer's
+    /// Baby-JubJub key used to sign their liability leaf in the circuit.
+    pub fn register_customer_key(
+        env: Env,
+        customer: Address,
+        ax: BytesN<32>,
+        ay: BytesN<32>,
+    ) -> u32 {
+        // The customer must authorize inclusion of their OWN key. No issuer path.
+        customer.require_auth();
+
+        if !is_canonical_fr(&ax) || !is_canonical_fr(&ay) {
+            panic_with_error!(&env, Error::NonCanonicalSignal);
+        }
+
+        let store = env.storage().persistent();
+        let mut keys: Vec<CustomerKey> = store.get(&DataKey::RegisteredKeys).unwrap_or(Vec::new(&env));
+
+        // Idempotent: skip if this exact key is already registered.
+        for k in keys.iter() {
+            if k.ax == ax && k.ay == ay {
+                return keys.len();
+            }
+        }
+
+        keys.push_back(CustomerKey { ax: ax.clone(), ay: ay.clone() });
+        store.set(&DataKey::RegisteredKeys, &keys);
+
+        let count = keys.len();
         env.events().publish(
-            (symbol_short!("regset"), symbol_short!("publish")),
-            pubkey_hash,
+            (symbol_short!("regkey"), symbol_short!("add")),
+            (customer, ax, ay, count),
         );
+        count
     }
 
-    /// The published registered-customer-set commitment, if any.
-    pub fn registered_set(env: Env) -> Option<BytesN<32>> {
-        env.storage().persistent().get(&DataKey::RegisteredSet)
+    /// Is `(ax, ay)` present in the on-chain customer-self-registered key list?
+    /// Any customer calls this to confirm their key was registered (FIX 1
+    /// customer-verifiability) without trusting the issuer.
+    pub fn is_registered_key(env: Env, ax: BytesN<32>, ay: BytesN<32>) -> bool {
+        match env
+            .storage()
+            .persistent()
+            .get::<_, Vec<CustomerKey>>(&DataKey::RegisteredKeys)
+        {
+            Some(keys) => {
+                for k in keys.iter() {
+                    if k.ax == ax && k.ay == ay {
+                        return true;
+                    }
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Number of customer keys self-registered so far.
+    pub fn registered_key_count(env: Env) -> u32 {
+        env.storage()
+            .persistent()
+            .get::<_, Vec<CustomerKey>>(&DataKey::RegisteredKeys)
+            .map(|k| k.len())
+            .unwrap_or(0)
+    }
+
+    /// The full ordered customer-self-registered key list, if any.
+    pub fn registered_keys(env: Env) -> Option<Vec<CustomerKey>> {
+        env.storage().persistent().get(&DataKey::RegisteredKeys)
+    }
+
+    /// The highest circuit `epoch` accepted by `submit_signed_attestation` so
+    /// far, if any (FIX 4 freshness counter). A new signed attestation must carry
+    /// a strictly greater epoch.
+    pub fn signed_epoch(env: Env) -> Option<u32> {
+        env.storage().persistent().get(&DataKey::SignedEpoch)
     }
 
     /// Verify an IN-CIRCUIT EdDSA signed-solvency Groth16 proof on-chain and store
     /// the attestation only if all hold:
-    ///   1. the Groth16 proof verifies (BN254 pairing check) — this alone proves,
-    ///      because the circuit checks it, that EVERY leaf in the attested tree
-    ///      carries a valid Baby-JubJub EdDSA signature by its owner AND that the
-    ///      multiset of signer keys hashes to the proof's `pubkeyHash`;
-    ///   2. that `pubkeyHash` equals the published registered-set commitment, so
-    ///      the tree is provably built over EXACTLY the registered customers — no
-    ///      omission, no fabricated leaf;
-    ///   3. `reserves >= totalLiabilities` (defense in depth);
-    ///   4. the reserve holder authorizes the attestation (`require_auth`, UPGRADE 2);
-    ///   5. `reserves <= reserve_holder.balance(reserve_token)` read live.
+    ///   1. the Groth16 proof verifies (BN254 pairing check) — because the circuit
+    ///      checks it, a passing proof means EVERY leaf in the attested tree carries
+    ///      a valid Baby-JubJub EdDSA signature by the key exposed for that leaf;
+    ///   2. the proof's PUBLIC signer keys `(Ax_i, Ay_i)` equal the customer-self-
+    ///      registered ordered key list, position-by-position — so the tree is built
+    ///      over EXACTLY the registered customers. The issuer authored none of these
+    ///      keys, so it cannot drop a registered customer or add an unregistered one
+    ///      (FIX 1: closes the non-omission circularity);
+    ///   3. the circuit `epoch` is strictly greater than the last accepted signed
+    ///      epoch — a stale proof cannot be replayed (FIX 4 freshness);
+    ///   4. `reserves >= totalLiabilities` (defense in depth);
+    ///   5. the reserve holder authorizes the attestation (`require_auth`, UPGRADE 2);
+    ///   6. `reserves <= reserve_holder.balance(reserve_token)` read live.
     ///
     /// The stored attestation has `non_omission_in_circuit = true`: liabilities
-    /// completeness is enforced cryptographically by the proof, not by user
-    /// vigilance. Panics (nothing stored) on any failing check. Returns the epoch.
+    /// completeness is enforced cryptographically by the proof plus the on-chain
+    /// key pin, not by user vigilance. Panics (nothing stored) on any failing
+    /// check. Returns the epoch.
     ///
-    /// `public_signals` = [rootHash, totalLiabilities, reserves, pubkeyHash, epoch].
+    /// `public_signals` = [rootHash, totalLiabilities, reserves, epoch, Ax[0..3], Ay[0..3]].
     pub fn submit_signed_attestation(
         env: Env,
         proof: BytesN<256>,
@@ -751,14 +888,14 @@ impl ProofOfReserves {
         if public_signals.len() != SIGNED_SOLVENCY_N_PUBLIC {
             panic_with_error!(&env, Error::MalformedPublicInputs);
         }
+        assert_canonical_signals(&env, &public_signals);
 
         let vk = signed_solvency_vk(&env);
         let parsed = Groth16Proof::from_bytes(&env, &proof);
         let fr = to_fr_vec(&env, &public_signals);
 
-        // On-chain BN254 Groth16 verification. This is the in-circuit EdDSA +
-        // non-omission proof; a passing pairing check means every leaf was signed
-        // and the key multiset matches the proof's committed `pubkeyHash`.
+        // On-chain BN254 Groth16 verification. A passing pairing check means every
+        // leaf was signed in-circuit by the PUBLIC key exposed for that leaf.
         if let Err(e) = verify(&env, &vk, &parsed, &fr) {
             panic_with_error!(&env, map_g16(e));
         }
@@ -766,24 +903,46 @@ impl ProofOfReserves {
         let root_hash = public_signals.get_unchecked(0);
         let total_liabilities = public_signals.get_unchecked(1);
         let reserves = public_signals.get_unchecked(2);
-        let pubkey_hash = public_signals.get_unchecked(3);
-        // index 4 = epoch (bound into every in-circuit signature); retained in the
-        // proof's public inputs, not needed as a separate stored field here.
+        let circuit_epoch = public_signals.get_unchecked(3);
+        // Public layout: Ax[i] = signal 4+i, Ay[i] = signal 4+N+i.
 
-        // NON-OMISSION PIN: the proof's key-set commitment must equal the
-        // published registered set. Without this, a prover could honestly prove
-        // solvency of a SMALLER self-chosen set; with it, the set is fixed to all
-        // registered customers, so omission is rejected on-chain.
-        let registered: BytesN<32> = match env
+        // NON-OMISSION PIN (FIX 1): the proof's public signer keys must equal the
+        // customer-self-registered ordered key list, position-by-position. The
+        // list must be fully registered (one key per leaf).
+        let registered: Vec<CustomerKey> = match env
             .storage()
             .persistent()
-            .get(&DataKey::RegisteredSet)
+            .get(&DataKey::RegisteredKeys)
         {
-            Some(r) => r,
+            Some(k) => k,
             None => panic_with_error!(&env, Error::RegisteredSetNotSet),
         };
-        if pubkey_hash != registered {
-            panic_with_error!(&env, Error::RegisteredSetMismatch);
+        if registered.len() != SIGNED_SOLVENCY_LEAVES {
+            panic_with_error!(&env, Error::RegisteredSetNotSet);
+        }
+        for i in 0..SIGNED_SOLVENCY_LEAVES {
+            let ax = public_signals.get_unchecked(4 + i);
+            let ay = public_signals.get_unchecked(4 + SIGNED_SOLVENCY_LEAVES + i);
+            let k = registered.get_unchecked(i);
+            if ax != k.ax || ay != k.ay {
+                panic_with_error!(&env, Error::RegisteredSetMismatch);
+            }
+        }
+
+        // FRESHNESS (FIX 4): require a strictly increasing circuit epoch so a
+        // stale proof cannot be replayed to re-show old (smaller) liabilities.
+        let new_epoch = match be32_to_i128(&circuit_epoch) {
+            Some(v) => v,
+            None => panic_with_error!(&env, Error::MalformedPublicInputs),
+        };
+        if let Some(last) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::SignedEpoch)
+        {
+            if new_epoch <= (last as i128) {
+                panic_with_error!(&env, Error::StaleEpoch);
+            }
         }
 
         if !ge_be(&reserves, &total_liabilities) {
@@ -830,10 +989,13 @@ impl ProofOfReserves {
 
         store.set(&DataKey::Latest, &attestation);
         store.set(&DataKey::Epoch, &(epoch + 1));
+        // Advance the freshness counter (FIX 4): future signed attestations must
+        // carry a strictly greater circuit epoch.
+        store.set(&DataKey::SignedEpoch, &(new_epoch as u32));
 
         env.events().publish(
             (symbol_short!("attest"), symbol_short!("signed")),
-            (epoch, root_hash, pubkey_hash, onchain_reserves),
+            (epoch, root_hash, new_epoch, onchain_reserves),
         );
 
         epoch
@@ -844,10 +1006,11 @@ impl ProofOfReserves {
     /// Verify a risk-limit solvency Groth16 proof on-chain and store a
     /// `RiskAttestation`. Beyond `totalLiabilities <= reserves`, a passing proof
     /// certifies IN ZERO KNOWLEDGE that the book is portfolio-healthy:
-    ///   * CONCENTRATION: no single customer exceeds `maxConcBps` bps of the book,
+    ///   * CONCENTRATION: no single LEAF exceeds `maxConcBps` bps of the book
+    ///     (PER-LEAF, not per-customer — see FIX 3 honest scope on `RiskAttestation`),
     ///   * COLLATERALIZATION: reserves are >= `minCollBps` bps of liabilities.
-    /// A concentrated or thinly-collateralized book cannot produce a proof, so no
-    /// such attestation can be stored. Reserves are still bound to the real
+    /// A leaf-concentrated or thinly-collateralized book cannot produce a proof, so
+    /// no such attestation can be stored. Reserves are still bound to the real
     /// on-chain balance and the reserve holder still authorizes (UPGRADE 2).
     ///
     /// `public_signals` = [rootHash, totalLiabilities, reserves, maxConcBps, minCollBps].
@@ -859,6 +1022,7 @@ impl ProofOfReserves {
         if public_signals.len() != RISK_SOLVENCY_N_PUBLIC {
             panic_with_error!(&env, Error::MalformedPublicInputs);
         }
+        assert_canonical_signals(&env, &public_signals);
 
         let vk = risk_solvency_vk(&env);
         let parsed = Groth16Proof::from_bytes(&env, &proof);
@@ -899,8 +1063,8 @@ impl ProofOfReserves {
 
         let att = RiskAttestation {
             root_hash: root_hash.clone(),
-            total_liabilities,
-            reserves,
+            total_liabilities: total_liabilities.clone(),
+            reserves: reserves.clone(),
             max_conc_bps,
             min_coll_bps,
             reserve_holder: config.reserve_holder.clone(),
@@ -911,6 +1075,24 @@ impl ProofOfReserves {
             epoch,
         };
         store.set(&DataKey::RiskLatest, &att);
+        // FIX 4 (M2): mirror the certified-solvent root into Latest so
+        // `verify_inclusion` binds to THIS attestation's root, not a stale one.
+        store.set(
+            &DataKey::Latest,
+            &Attestation {
+                root_hash: root_hash.clone(),
+                total_liabilities,
+                reserves,
+                reserve_holder: config.reserve_holder.clone(),
+                reserve_token: config.reserve_token.clone(),
+                bound_reserves: onchain_reserves,
+                bound_ledger,
+                timestamp: env.ledger().timestamp(),
+                epoch,
+                control_proven: true,
+                non_omission_in_circuit: false,
+            },
+        );
         store.set(&DataKey::Epoch, &(epoch + 1));
 
         env.events().publish(
@@ -928,15 +1110,24 @@ impl ProofOfReserves {
     // ===== UPGRADE 2: MULTI-ASSET / MULTI-HOLDER RESERVES =====
 
     /// Configure the reserve legs the issuer backs liabilities with — one or more
-    /// (holder, token, scale) tuples spanning multiple accounts and/or assets.
-    /// Requires the primary (constructor-bound) reserve holder to authorize, so
-    /// the aggregation target cannot be rigged by a non-controlling caller.
+    /// (holder, token) accounts aggregated together. Requires the primary
+    /// (constructor-bound) reserve holder to authorize, so the aggregation target
+    /// cannot be rigged by a non-controlling caller.
+    ///
+    /// FIX 2 (multi-asset inflation): the scale MUST be 1:1 (`scale_num ==
+    /// scale_den`). Earlier the issuer could set an arbitrary `scale_num/scale_den`
+    /// price and inflate a worthless token's contribution; that is an issuer-set
+    /// price, not a fact about chain state, so it is rejected. This entrypoint now
+    /// supports MULTI-HOLDER, SAME-UNIT aggregation only: every leg's token must be
+    /// denominated in the same unit as the declared reserves (e.g. several USDC
+    /// accounts). Cross-asset backing needs a real price oracle (see docs / NOT-YET).
     pub fn set_reserve_legs(env: Env, legs: Vec<ReserveLeg>) {
         if legs.is_empty() {
             panic_with_error!(&env, Error::NoReserveLegs);
         }
         for leg in legs.iter() {
-            if leg.scale_num <= 0 || leg.scale_den <= 0 {
+            // Same-unit only: reject any non-1:1 (issuer-set price) scale.
+            if leg.scale_num <= 0 || leg.scale_den <= 0 || leg.scale_num != leg.scale_den {
                 panic_with_error!(&env, Error::BadReserveLeg);
             }
         }
@@ -957,9 +1148,10 @@ impl ProofOfReserves {
         env.storage().persistent().get(&DataKey::ReserveLegs)
     }
 
-    /// Sum the LIVE, scaled on-chain balances of every reserve leg, right now,
-    /// cross-contract: `Σ balance(holder_i, token_i) * scale_num_i / scale_den_i`.
-    /// This is the real aggregate backing the multi-asset reserve.
+    /// Sum the LIVE on-chain balances of every reserve leg, right now,
+    /// cross-contract: `Σ balance(holder_i, token_i)` (all legs are same-unit,
+    /// FIX 2). This is the real aggregate backing the multi-holder reserve.
+    /// Overflow is an explicit error, never a silent saturating fallback (FIX 5).
     pub fn aggregate_reserves(env: Env) -> i128 {
         let legs: Vec<ReserveLeg> = match env.storage().persistent().get(&DataKey::ReserveLegs) {
             Some(l) => l,
@@ -967,13 +1159,13 @@ impl ProofOfReserves {
         };
         let mut total: i128 = 0;
         for leg in legs.iter() {
+            // Same-unit (1:1) contribution: the live balance itself. `set_reserve_legs`
+            // rejects any non-1:1 scale, so no issuer-set price is applied here.
             let bal = token::TokenClient::new(&env, &leg.token).balance(&leg.holder);
-            // scaled contribution: bal * num / den (all non-negative, den > 0).
-            let scaled = bal
-                .checked_mul(leg.scale_num)
-                .and_then(|v| v.checked_div(leg.scale_den))
-                .unwrap_or(0);
-            total = total.checked_add(scaled).unwrap_or(total);
+            total = match total.checked_add(bal) {
+                Some(v) => v,
+                None => panic_with_error!(&env, Error::ReserveOverflow),
+            };
         }
         total
     }
@@ -998,6 +1190,7 @@ impl ProofOfReserves {
         if public_signals.len() != SOLVENCY_N_PUBLIC {
             panic_with_error!(&env, Error::MalformedPublicInputs);
         }
+        assert_canonical_signals(&env, &public_signals);
 
         let vk = solvency_vk(&env);
         let parsed = Groth16Proof::from_bytes(&env, &proof);
@@ -1024,17 +1217,17 @@ impl ProofOfReserves {
             None => panic_with_error!(&env, Error::ReservesOutOfRange),
         };
 
-        // CONTROL of every leg + aggregate the live scaled balances.
+        // CONTROL of every leg + aggregate the live SAME-UNIT balances (FIX 2:
+        // no issuer-set price). Overflow is an explicit error (FIX 5).
         let mut aggregate: i128 = 0;
         for leg in legs.iter() {
             // Each leg holder must authorize: control of ALL reserve accounts.
             leg.holder.require_auth();
             let bal = token::TokenClient::new(&env, &leg.token).balance(&leg.holder);
-            let scaled = bal
-                .checked_mul(leg.scale_num)
-                .and_then(|v| v.checked_div(leg.scale_den))
-                .unwrap_or(0);
-            aggregate = aggregate.checked_add(scaled).unwrap_or(aggregate);
+            aggregate = match aggregate.checked_add(bal) {
+                Some(v) => v,
+                None => panic_with_error!(&env, Error::ReserveOverflow),
+            };
         }
 
         if declared_reserves > aggregate {
@@ -1047,8 +1240,8 @@ impl ProofOfReserves {
 
         let att = MultiAttestation {
             root_hash: root_hash.clone(),
-            total_liabilities,
-            reserves,
+            total_liabilities: total_liabilities.clone(),
+            reserves: reserves.clone(),
             aggregate_reserves: aggregate,
             leg_count: legs.len(),
             bound_ledger,
@@ -1056,6 +1249,27 @@ impl ProofOfReserves {
             epoch,
         };
         store.set(&DataKey::MultiLatest, &att);
+        // FIX 4 (M2): mirror the certified-solvent root into Latest so
+        // `verify_inclusion` binds to THIS attestation's root.
+        {
+            let first = legs.get_unchecked(0);
+            store.set(
+                &DataKey::Latest,
+                &Attestation {
+                    root_hash: root_hash.clone(),
+                    total_liabilities,
+                    reserves,
+                    reserve_holder: first.holder.clone(),
+                    reserve_token: first.token.clone(),
+                    bound_reserves: aggregate,
+                    bound_ledger,
+                    timestamp: env.ledger().timestamp(),
+                    epoch,
+                    control_proven: true,
+                    non_omission_in_circuit: false,
+                },
+            );
+        }
         store.set(&DataKey::Epoch, &(epoch + 1));
 
         env.events().publish(

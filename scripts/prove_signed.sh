@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-# prove_signed.sh  --  UPGRADE 1 IN-CIRCUIT EdDSA: prove the honest signed book
-# VERIFIES, and prove the OMISSION and FORGERY attacks are UNPROVABLE (witness
-# calculation aborts on an unsatisfiable constraint). Also proves user-C
-# inclusion against the in-circuit-attested root.
+# prove_signed.sh  --  UPGRADE 1 IN-CIRCUIT EdDSA (FIX 1 model): prove the honest
+# signed book VERIFIES, prove the OMISSION book also VERIFIES at the circuit level
+# (its enforcement is now ON-CHAIN via the public-key pin, not in-circuit), and
+# prove the FORGERY attack is UNPROVABLE (witness calculation aborts on the EdDSA
+# equality constraint). Also proves user-C inclusion against the attested root.
 #
-# Depends on: circuits compiled + circuit-keys/signed_solvency_final.zkey
-# (scripts/build.sh + the groth16 setup documented in ADVANCED-STATUS.md), and
-# scripts/gen_signed_incircuit.js having emitted build/inputs/signed_*.json.
+# FIX 1 note: signer keys are now PUBLIC inputs the Soroban contract pins against
+# the customer-self-registered key list. So an omitting issuer CAN build a valid
+# proof over a substituted key set, but the contract rejects it (RegisteredSetMismatch,
+# demonstrated on testnet in scripts/testnet_signed_demo.sh). Only the FORGERY of a
+# signature remains cryptographically impossible at the circuit level.
+#
+# Depends on: scripts/build_signed.sh having produced circuit-keys/signed_solvency_final.zkey
+# and build/inputs/signed_*.json.
 # ---------------------------------------------------------------------------
 set -uo pipefail   # no -e: negative cases are expected to fail
 
@@ -60,23 +66,30 @@ prove_reject () { # <label> <circuit> <input> <why>
 }
 
 # Honest signed book verifies.
-prove_ok "honest signed book (4 in-circuit EdDSA sigs)" signed_solvency \
+prove_ok "honest signed book (4 in-circuit EdDSA sigs, public keys)" signed_solvency \
   "$KEYS/signed_solvency_final.zkey" "$KEYS/vk_signed_solvency.json" \
   signed_solvency.json "$PROOFS/signed_solvency_proof.json" "$PROOFS/signed_solvency_public.json"
+
+# OMISSION book ALSO verifies at circuit level (issuer signs its own filler); the
+# public signer key at slot C differs from the registered key, so it is REJECTED
+# ON-CHAIN by the contract key pin (see scripts/testnet_signed_demo.sh).
+prove_ok "omission book (filler key at slot C) — valid proof, REJECTED on-chain" signed_solvency \
+  "$KEYS/signed_solvency_final.zkey" "$KEYS/vk_signed_solvency.json" \
+  signed_solvency_omitted.json "$PROOFS/signed_solvency_omitted_proof.json" "$PROOFS/signed_solvency_omitted_public.json"
 
 # User C inclusion against the in-circuit-attested root (depth-2 instance).
 prove_ok "user C inclusion vs signed root" signed_inclusion \
   "$KEYS/signed_inclusion_final.zkey" "$KEYS/vk_signed_inclusion.json" \
   signed_inclusion.json "$PROOFS/signed_inclusion_proof.json" "$PROOFS/signed_inclusion_public.json"
 
-# The two attacks are cryptographically impossible.
-prove_reject "OMISSION: drop registered user C, keep published pubkeyHash" \
-  signed_solvency signed_solvency_omitted.json "pubkeyHash pin fails: tree key-set != registered set"
+# The FORGERY attack is cryptographically impossible at the circuit level.
 prove_reject "FORGERY: flip a bit of user C's signature" \
   signed_solvency signed_solvency_forged.json "EdDSAPoseidonVerifier equality fails"
 
 echo ""
 echo "=================================================================="
 echo "SIGNED SUMMARY: pass=$pass fail=$fail"
+echo "  (non-omission is enforced ON-CHAIN by the public-key pin; the omission"
+echo "   proof above verifies here but is rejected by submit_signed_attestation.)"
 echo "=================================================================="
 [ "$fail" -eq 0 ] || exit 1

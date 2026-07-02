@@ -62,7 +62,7 @@ export default function IssuerPage() {
   }, []);
 
   const total = useMemo(
-    () => accounts.reduce((s, a) => s + (a.balance < 0n ? a.balance : a.balance), 0n),
+    () => accounts.reduce((s, a) => s + a.balance, 0n),
     [accounts],
   );
   const hasNegative = useMemo(
