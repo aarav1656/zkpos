@@ -15,6 +15,10 @@ mod fx {
     include!("test_fixtures.rs");
 }
 
+mod sfx {
+    include!("signed_fixtures.rs");
+}
+
 /// The reserves figure carried in the real solvency fixture: 0x0002e2d4.
 const FIXTURE_RESERVES: i128 = 189_140;
 
@@ -209,4 +213,163 @@ fn inclusion_before_any_attestation_panics() {
     let inc_proof = BytesN::from_array(&env, &fx::INCLUSION_PROOF);
     let inc_signals = public_vec(&env, &fx::INCLUSION_PUBLIC);
     client.verify_inclusion(&inc_proof, &inc_signals);
+}
+
+// ===== UPGRADE 2: proof of assets CONTROL (require_auth) =====
+
+/// A stored attestation records that the reserve holder authorized it: control
+/// of the reserve account is proven, not assumed.
+#[test]
+fn control_is_proven_when_reserve_holder_authorizes() {
+    let env = Env::default();
+    let client = register(&env); // setup() calls env.mock_all_auths()
+
+    let proof = BytesN::from_array(&env, &fx::SOLVENCY_PROOF);
+    let signals = public_vec(&env, &fx::SOLVENCY_PUBLIC);
+    client.submit_attestation(&proof, &signals);
+
+    assert!(client.get_attestation().unwrap().control_proven);
+}
+
+/// An issuer that does NOT control the reserve account cannot back an
+/// attestation: without the reserve holder's authorization, submit fails.
+#[test]
+#[should_panic]
+fn submit_without_reserve_holder_auth_fails() {
+    let env = Env::default();
+    let client = register(&env);
+
+    let proof = BytesN::from_array(&env, &fx::SOLVENCY_PROOF);
+    let signals = public_vec(&env, &fx::SOLVENCY_PUBLIC);
+
+    // Provide NO authorizations for this call: the reserve holder does not
+    // authorize it, so `reserve_holder.require_auth()` must panic. `set_auths`
+    // overrides the mock-all-auths from setup for this single invocation.
+    client.set_auths(&[]).submit_attestation(&proof, &signals);
+}
+
+// ===== UPGRADE 1: proof-of-liabilities NON-OMISSION (signed leaves) =====
+
+fn signed_leaf_at(env: &Env, i: usize, epoch0: bool) -> SignedLeaf {
+    if epoch0 {
+        SignedLeaf {
+            pubkey: BytesN::from_array(env, &sfx::E0_PUBKEYS[i]),
+            balance: sfx::E0_BALANCES[i],
+            nonce: sfx::E0_NONCES[i],
+            leaf_commitment: BytesN::from_array(env, &sfx::E0_LEAVES[i]),
+            sig: BytesN::from_array(env, &sfx::E0_SIGS[i]),
+        }
+    } else {
+        SignedLeaf {
+            pubkey: BytesN::from_array(env, &sfx::E1_PUBKEYS[i]),
+            balance: sfx::E1_BALANCES[i],
+            nonce: sfx::E1_NONCES[i],
+            leaf_commitment: BytesN::from_array(env, &sfx::E1_LEAVES[i]),
+            sig: BytesN::from_array(env, &sfx::E1_SIGS[i]),
+        }
+    }
+}
+
+/// Deploy + store the demo (honest) solvency attestation, reserve fully backed.
+fn setup_demo(env: &Env, omitted: bool) -> ProofOfReservesClient<'_> {
+    let (client, _h) = setup(env, sfx::DEMO_RESERVES);
+    let (proof, signals) = if omitted {
+        (
+            BytesN::from_array(env, &sfx::DEMO_OMITTED_PROOF),
+            public_vec(env, &sfx::DEMO_OMITTED_PUBLIC),
+        )
+    } else {
+        (
+            BytesN::from_array(env, &sfx::DEMO_SOLVENCY_PROOF),
+            public_vec(env, &sfx::DEMO_SOLVENCY_PUBLIC),
+        )
+    };
+    client.submit_attestation(&proof, &signals);
+    client
+}
+
+/// Honest book: all four user-signed leaves register (each ed25519 sig verified
+/// on-chain), the omitted-candidate user C is registered, and C's real inclusion
+/// proof verifies against the attested Merkle-sum root.
+#[test]
+fn honest_signed_leaves_register_and_user_verifies_inclusion() {
+    let env = Env::default();
+    let client = setup_demo(&env, false);
+
+    let mut leaves: Vec<SignedLeaf> = Vec::new(&env);
+    for i in 0..4 {
+        leaves.push_back(signed_leaf_at(&env, i, true));
+    }
+    let count = client.register_signed_leaves(&leaves);
+    assert_eq!(count, 4);
+
+    let c_leaf = BytesN::from_array(&env, &sfx::E0_LEAVES[sfx::DEMO_C_INDEX]);
+    assert!(client.is_registered(&c_leaf), "user C must be registered");
+
+    let inc_proof = BytesN::from_array(&env, &sfx::DEMO_INCLUSION_PROOF);
+    let inc_signals = public_vec(&env, &sfx::DEMO_INCLUSION_PUBLIC);
+    assert!(
+        client.verify_inclusion(&inc_proof, &inc_signals),
+        "user C inclusion must verify against the attested root"
+    );
+
+    let reg = client.signed_leaf_registry().unwrap();
+    assert_eq!(reg.count, 4);
+    assert_eq!(reg.epoch, 0);
+}
+
+/// Omitting issuer: builds a tree WITHOUT user C, registers only A, B, D. User C
+/// is provably omitted — `is_registered` is false and C's inclusion proof does
+/// not verify against the omitted root — yet C's ed25519-signed claim still
+/// verifies ON-CHAIN, which is the cryptographic omission evidence.
+#[test]
+fn omitted_account_is_provably_absent_but_claim_still_verifies() {
+    let env = Env::default();
+    let client = setup_demo(&env, true); // omitted-tree attestation stored
+
+    // Issuer registers only A, B, D (indices 0,1,3), dropping C (index 2).
+    let mut leaves: Vec<SignedLeaf> = Vec::new(&env);
+    for i in [0usize, 1, 3] {
+        leaves.push_back(signed_leaf_at(&env, i, true));
+    }
+    assert_eq!(client.register_signed_leaves(&leaves), 3);
+
+    // C is absent from the on-chain registry.
+    let c_leaf = BytesN::from_array(&env, &sfx::E0_LEAVES[sfx::DEMO_C_INDEX]);
+    assert!(!client.is_registered(&c_leaf), "user C must be absent");
+
+    // C cannot prove inclusion against the omitted attested root.
+    let inc_proof = BytesN::from_array(&env, &sfx::DEMO_INCLUSION_PROOF);
+    let inc_signals = public_vec(&env, &sfx::DEMO_INCLUSION_PUBLIC);
+    assert!(
+        !client.verify_inclusion(&inc_proof, &inc_signals),
+        "C inclusion must fail against the omitted root"
+    );
+
+    // But C's signed claim verifies on-chain: the issuer omitted a real account.
+    let c = signed_leaf_at(&env, sfx::DEMO_C_INDEX, true);
+    let bound = client.verify_signed_claim(&0u32, &c);
+    assert_eq!(bound, c_leaf, "C's signature is bound to C's leaf commitment");
+}
+
+/// The issuer cannot fabricate a leaf: registering a set containing a forged
+/// (tampered) signature panics during on-chain ed25519 verification, so nothing
+/// is stored.
+#[test]
+#[should_panic]
+fn forged_signed_leaf_is_rejected_on_chain() {
+    let env = Env::default();
+    let client = setup_demo(&env, false);
+
+    let mut leaves: Vec<SignedLeaf> = Vec::new(&env);
+    leaves.push_back(signed_leaf_at(&env, 0, true)); // genuine A
+    // Forged C: correct pubkey/balance/leaf but a tampered signature.
+    leaves.push_back(SignedLeaf {
+        pubkey: BytesN::from_array(&env, &sfx::E0_PUBKEYS[sfx::DEMO_C_INDEX]),
+        balance: sfx::E0_BALANCES[sfx::DEMO_C_INDEX],
+        nonce: sfx::E0_NONCES[sfx::DEMO_C_INDEX],
+        leaf_commitment: BytesN::from_array(&env, &sfx::E0_LEAVES[sfx::DEMO_C_INDEX]),
+        sig: BytesN::from_array(&env, &sfx::FORGED_SIG),
+    });
+    client.register_signed_leaves(&leaves); // must panic
 }

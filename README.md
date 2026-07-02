@@ -66,6 +66,29 @@ attestation tx `e506122203af411ff41ddf7628be9e1731060de2c58770b4a39e81492f5a4e62
 on-chain (`Error(Contract, #5)`). Full details, all tx hashes and the precise
 trust model: [`contracts/M4-STATUS.md`](contracts/M4-STATUS.md).
 
+### Upgrades — proof-of-liabilities non-omission + proof-of-assets control (the conceptual wins)
+- **Non-omission (UPGRADE 1).** Each customer signs their own liability leaf with
+  their ed25519 (Stellar) key; the contract re-verifies those signatures on-chain
+  (`register_signed_leaves` / `verify_signed_claim`) and publishes the signed-leaf
+  registry. An issuer that omits an account is caught: the omitted user's signed
+  claim verifies on-chain while their leaf is provably absent from the attested
+  root. The issuer cannot fabricate or downgrade a leaf (a forged signature is
+  rejected on-chain). Honest caveat: omission is *detectable by the victim*, not
+  unilaterally preventable — users must keep their signed claim and check each
+  epoch (bulletin-board assumption).
+- **Assets control (UPGRADE 2).** `submit_attestation` now requires the reserve
+  holder to authorize it (`require_auth`, a per-invocation ed25519 challenge), so
+  the bound reserve is a **controlled** account, not just any address holding
+  tokens. An address the issuer doesn't control cannot back an attestation.
+
+**Redeployed (supersedes M4).** Contract ID
+`CD547PEN53FRUV6VQMSAHMETVCXHXCHLENUBKKMQD7PI36F3W72IXRGI` (wasm hash
+`8c89ef728c2db58c499563b8ef5c7c13843215624e63bcbe80afa717b22dd4b2`). 14/14 contract
+tests pass; both upgrades demonstrated on testnet with real tx hashes (honest
+signed-leaf attestation, user inclusion, forged-leaf rejection, provable omission,
+proof-of-control). Full design, every tx hash, the sharpened trust model and honest
+blockers: [`UPGRADES-STATUS.md`](UPGRADES-STATUS.md).
+
 ## Layout
 
 ```
@@ -91,8 +114,12 @@ PRD.md, ARCHITECTURE.md
   of a fixed reserve holder (see Milestone 4), so it is no longer merely trusted.
   Remaining NOT-YET: aggregating balances across **multiple** holders/assets and
   attesting reserves that live on other chains. See `contracts/M4-STATUS.md`.
-- **Book omission** is unsolvable by any proof-of-reserves scheme and is a
-  documented non-goal.
+- **Book omission** is now **detectable** via user-signed leaves verified
+  on-chain (UPGRADE 1): an omitted user holds a chain-verifiable claim while
+  their leaf is provably absent from the attested root. It is detectable by the
+  victim, not unilaterally preventable — that needs users to keep their signed
+  claim and check each epoch (the bulletin-board assumption). See
+  [`UPGRADES-STATUS.md`](UPGRADES-STATUS.md).
 - **Rejected-proof tx.** An invalid proof is rejected during Soroban preflight
   (contract error `#1`), so it never lands on-ledger and has no tx hash — the
   intended security outcome, explained in `contracts/M2-STATUS.md`.

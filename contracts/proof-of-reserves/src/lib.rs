@@ -19,8 +19,13 @@ mod groth16;
 use groth16::{verify, Groth16Proof, VerificationKey};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    Address, BytesN, Env, Vec, crypto::bn254::Bn254Fr,
+    Address, Bytes, BytesN, Env, Vec, crypto::bn254::Bn254Fr,
 };
+
+/// Domain separator prefix for the per-user signed-leaf message. Bound into the
+/// bytes each user's ed25519 key signs so a signature for this scheme cannot be
+/// replayed as a signature for anything else. Exactly 16 bytes.
+const LEAF_DOMAIN: [u8; 16] = *b"STELLAR-POR-LEAF";
 
 // Compile-time verification keys (real BN254 VKs, big-endian byte layout).
 #[allow(dead_code)]
@@ -61,6 +66,12 @@ pub struct Attestation {
     pub timestamp: u64,
     /// Monotonic attestation epoch (0-based).
     pub epoch: u32,
+    /// `true` iff the reserve holder proved CONTROL of the reserve account by
+    /// authorizing this very attestation (Soroban `require_auth`, a per-invocation
+    /// ed25519 challenge-signature over the contract + args + a fresh nonce). So a
+    /// stored attestation means the reserves are not merely held at `reserve_holder`
+    /// but signed for by that account's key at this ledger. See UPGRADE 2.
+    pub control_proven: bool,
 }
 
 /// The immutable reserve-binding config set at deploy time.
@@ -73,6 +84,50 @@ pub struct ReserveConfig {
     pub reserve_token: Address,
 }
 
+/// One user-signed liability leaf (UPGRADE 1 — proof-of-liabilities non-omission).
+///
+/// Each user signs — with their own Stellar ed25519 key — a canonical message
+/// binding their balance, a per-epoch nonce and the exact Merkle-sum leaf
+/// commitment they expect the issuer to include. The contract re-verifies that
+/// ed25519 signature on-chain when the issuer registers the leaf, so the issuer
+/// can NEITHER forge a leaf the user never signed NOR silently downgrade a
+/// user's balance (the signature covers the balance). Combined with the on-chain
+/// registry below, an omitted user holds a self-authenticating claim proving they
+/// should have been counted.
+#[contracttype]
+#[derive(Clone)]
+pub struct SignedLeaf {
+    /// User's ed25519 public key (a Stellar account key), 32 bytes.
+    pub pubkey: BytesN<32>,
+    /// Balance the user attests to (must equal the balance inside the leaf).
+    pub balance: i128,
+    /// Per-epoch anti-replay nonce chosen by the issuer/user.
+    pub nonce: u64,
+    /// Merkle-sum leaf commitment `Poseidon(acctCommit, balance)` this user's
+    /// leaf occupies in the attested tree. The same value a user checks with
+    /// `verify_inclusion`.
+    pub leaf_commitment: BytesN<32>,
+    /// ed25519 signature by `pubkey` over the canonical leaf message, 64 bytes.
+    pub sig: BytesN<64>,
+}
+
+/// The on-chain registry of user-signed liability leaves for one epoch — the
+/// bulletin board that makes omission detectable. Every `leaf_commitment` here
+/// carried a valid user ed25519 signature verified on-chain at registration.
+#[contracttype]
+#[derive(Clone)]
+pub struct SignedRegistry {
+    /// Attestation epoch this registry pins to.
+    pub epoch: u32,
+    /// SHA-256 over the concatenated leaf commitments (order as registered): a
+    /// compact commitment to the published signed-leaf set.
+    pub registry_root: BytesN<32>,
+    /// Number of signed leaves registered.
+    pub count: u32,
+    /// The user-signed leaf commitments the issuer claims to have included.
+    pub leaves: Vec<BytesN<32>>,
+}
+
 #[contracttype]
 enum DataKey {
     /// Latest verified attestation.
@@ -81,6 +136,8 @@ enum DataKey {
     Epoch,
     /// Immutable reserve-binding config (holder + token), set in constructor.
     Config,
+    /// Latest per-epoch signed-leaf registry (UPGRADE 1).
+    Registry,
 }
 
 /// Contract-level errors.
@@ -105,6 +162,11 @@ pub enum Error {
     /// Reserve-binding config was never set (contract deployed without a
     /// constructor). Should be impossible for a correctly deployed instance.
     NotConfigured = 7,
+    /// A signed leaf carried a `balance` that disagreed with the balance domain
+    /// (negative i128), so its signed message could not be canonically rebuilt.
+    BadSignedLeaf = 8,
+    /// `register_signed_leaves` was called with an empty leaf set.
+    EmptyRegistry = 9,
 }
 
 fn map_g16(e: groth16::Groth16Error) -> Error {
@@ -253,6 +315,16 @@ impl ProofOfReserves {
             None => panic_with_error!(&env, Error::NotConfigured),
         };
 
+        // ---- UPGRADE 2: proof of ASSETS CONTROL ----
+        // Require the reserve holder to AUTHORIZE this attestation. Soroban
+        // `require_auth` forces a per-invocation ed25519 challenge-signature by
+        // the reserve holder's key over (this contract, "submit_attestation",
+        // these args) plus a fresh replay-proof nonce. So the bound reserve is a
+        // CONTROLLED account, not merely an address that happens to hold tokens:
+        // an issuer who does not control `reserve_holder` cannot produce this
+        // authorization and the attestation cannot be stored.
+        config.reserve_holder.require_auth();
+
         let declared_reserves = match be32_to_i128(&reserves) {
             Some(v) => v,
             None => panic_with_error!(&env, Error::ReservesOutOfRange),
@@ -281,6 +353,7 @@ impl ProofOfReserves {
             bound_ledger,
             timestamp: env.ledger().timestamp(),
             epoch,
+            control_proven: true,
         };
 
         store.set(&DataKey::Latest, &attestation);
@@ -365,6 +438,130 @@ impl ProofOfReserves {
             .get::<_, Attestation>(&DataKey::Latest)
             .map(|a| (a.reserve_holder, a.bound_reserves, a.bound_ledger))
     }
+
+    // ===== UPGRADE 1: proof-of-liabilities NON-OMISSION =====
+
+    /// Register the set of user-signed liability leaves for the current
+    /// attestation epoch — the on-chain bulletin board that makes account
+    /// omission detectable.
+    ///
+    /// For every leaf the contract rebuilds the exact canonical message the user
+    /// signed and verifies its ed25519 signature ON-CHAIN (`ed25519_verify`,
+    /// which panics on any invalid signature). Therefore the stored registry can
+    /// only ever contain leaves that were genuinely signed by their owner's key
+    /// for THIS epoch and THIS balance: the issuer cannot fabricate a leaf for a
+    /// user it doesn't have a signature from, nor downgrade a user's balance
+    /// (the signature commits to the balance and the exact leaf commitment).
+    ///
+    /// A user later confirms two things: (a) their leaf is `is_registered`, and
+    /// (b) `verify_inclusion` passes against the attested Merkle-sum root. If the
+    /// issuer omitted them, at least one fails while `verify_signed_claim` still
+    /// proves — on-chain — that they DID authorize a balance this epoch. That is
+    /// the omission proof (subject to the user actually checking; see docs).
+    ///
+    /// Returns the number of signed leaves registered. Panics if the set is
+    /// empty, no attestation exists yet, or any signature is invalid.
+    pub fn register_signed_leaves(env: Env, leaves: Vec<SignedLeaf>) -> u32 {
+        if leaves.is_empty() {
+            panic_with_error!(&env, Error::EmptyRegistry);
+        }
+
+        // Pin the registry to the epoch of the currently attested root.
+        let latest: Attestation = match env.storage().persistent().get(&DataKey::Latest) {
+            Some(a) => a,
+            None => panic_with_error!(&env, Error::NoAttestation),
+        };
+        let epoch = latest.epoch;
+
+        let mut commitments: Vec<BytesN<32>> = Vec::new(&env);
+        let mut concat = Bytes::new(&env);
+        for leaf in leaves.iter() {
+            if leaf.balance < 0 {
+                panic_with_error!(&env, Error::BadSignedLeaf);
+            }
+            let msg = leaf_message(&env, epoch, &leaf);
+            // On-chain ed25519 verification: panics (reverts the whole call) on
+            // any invalid signature. The issuer cannot register an unsigned or
+            // tampered leaf.
+            env.crypto().ed25519_verify(&leaf.pubkey, &msg, &leaf.sig);
+            commitments.push_back(leaf.leaf_commitment.clone());
+            concat.extend_from_array(&leaf.leaf_commitment.to_array());
+        }
+
+        let registry_root = env.crypto().sha256(&concat).to_bytes();
+        let count = commitments.len();
+        let registry = SignedRegistry {
+            epoch,
+            registry_root: registry_root.clone(),
+            count,
+            leaves: commitments,
+        };
+        env.storage().persistent().set(&DataKey::Registry, &registry);
+
+        env.events().publish(
+            (symbol_short!("signed"), symbol_short!("leaves")),
+            (epoch, registry_root, count),
+        );
+        count
+    }
+
+    /// The latest signed-leaf registry (epoch, SHA-256 registry root, count,
+    /// leaf commitments), if any.
+    pub fn signed_leaf_registry(env: Env) -> Option<SignedRegistry> {
+        env.storage().persistent().get(&DataKey::Registry)
+    }
+
+    /// Is `leaf_commitment` present in the current signed-leaf registry? A user
+    /// computes their own commitment `Poseidon(acctCommit, balance)` off-chain
+    /// and calls this; `false` means the issuer did not even list them (registry
+    /// omission).
+    pub fn is_registered(env: Env, leaf_commitment: BytesN<32>) -> bool {
+        match env
+            .storage()
+            .persistent()
+            .get::<_, SignedRegistry>(&DataKey::Registry)
+        {
+            Some(r) => {
+                for c in r.leaves.iter() {
+                    if c == leaf_commitment {
+                        return true;
+                    }
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Re-verify a single user's signed liability claim ON-CHAIN without storing
+    /// anything. Panics if the ed25519 signature is invalid; on success returns
+    /// the `leaf_commitment` the signature is cryptographically bound to.
+    ///
+    /// This is the self-authenticating half of an omission proof: an omitted
+    /// user (or anyone) calls this to show the chain that the user genuinely
+    /// signed `balance` for `epoch` and expected `leaf_commitment` — which can
+    /// then be shown absent from `is_registered` / the attested root.
+    pub fn verify_signed_claim(env: Env, epoch: u32, leaf: SignedLeaf) -> BytesN<32> {
+        if leaf.balance < 0 {
+            panic_with_error!(&env, Error::BadSignedLeaf);
+        }
+        let msg = leaf_message(&env, epoch, &leaf);
+        env.crypto().ed25519_verify(&leaf.pubkey, &msg, &leaf.sig);
+        leaf.leaf_commitment
+    }
+}
+
+/// Rebuild the canonical bytes a user signs for one liability leaf. MUST match
+/// the JS signer (`scripts/gen_signed_demo.js`) byte-for-byte:
+///   LEAF_DOMAIN(16) || epoch(4 BE) || balance(16 BE i128) || nonce(8 BE) || leaf_commitment(32)
+fn leaf_message(env: &Env, epoch: u32, leaf: &SignedLeaf) -> Bytes {
+    let mut msg = Bytes::new(env);
+    msg.extend_from_array(&LEAF_DOMAIN);
+    msg.extend_from_array(&epoch.to_be_bytes());
+    msg.extend_from_array(&leaf.balance.to_be_bytes());
+    msg.extend_from_array(&leaf.nonce.to_be_bytes());
+    msg.extend_from_array(&leaf.leaf_commitment.to_array());
+    msg
 }
 
 #[cfg(test)]

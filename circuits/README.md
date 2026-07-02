@@ -197,12 +197,20 @@ The BN254 **phase-1** (`powersOfTau28_hez_final_15.ptau`) IS the public
 Perpetual Powers of Tau ceremony, so only the per-circuit phase-2 is the
 project's own single-contributor step.
 
-### Also out of scope this epoch (per PRD)
-- **Proof of assets.** `reserves` is a trusted public input; proving control of
-  the reserve wallets is `NOT-YET`. The negative-balance and privacy problems
-  are fully solved; reserves honesty is future work.
-- **Book omission** is unsolvable by any proof-of-reserves scheme (an issuer can
-  omit a liability entirely). Documented as a non-goal, matching Vitalik's caveat.
+### Assets + omission (now addressed on-chain — see `UPGRADES-STATUS.md`)
+- **Proof of assets.** `reserves` is no longer trusted: it is bound on-chain to a
+  real token balance (M4) AND the reserve holder must **authorize** each
+  attestation, proving control of that account (UPGRADE 2, Soroban `require_auth`).
+- **Account omission.** Each customer signs their `(balance, nonce, leaf_commitment)`
+  leaf with their ed25519 (Stellar) key; the contract re-verifies those signatures
+  on-chain and publishes the signed-leaf registry (UPGRADE 1). An issuer that omits
+  an account can be caught: the omitted user's signed claim verifies on-chain while
+  their leaf is provably absent from the attested root. This does not make the
+  circuit change — the signature binds the user's key into `acctCommit` off-circuit
+  and is verified on-chain, not in the SNARK. **Honest caveat:** omission is
+  *detectable by the victim*, not unilaterally preventable — it needs users to keep
+  their signed claim and check each epoch (the bulletin-board assumption, same as
+  Vitalik/Summa). The stronger in-circuit-signature variant is documented NOT-YET.
 
 ---
 

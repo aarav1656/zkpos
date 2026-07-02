@@ -48,7 +48,38 @@
       ]
     ],
     [],
-    [],
+    [
+      [
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+        {
+          "function": {
+            "contract_fn": {
+              "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
+              "function_name": "submit_attestation",
+              "args": [
+                {
+                  "bytes": "2a6318109e66654e05a2992f7f0ab2781d742682e53d31f5aeb26c3eddcad19922670e021d94e5d092bfc15b0a73c7be4359444b69c02911a60c8c6e29377fbb0538bef0193299e128c69931745a9cf3cf7c440d6ca524a70d6c2ce9fbc51f582774332213e1cb63f2158ade2745d6888e177583728c4c974482cd036cae742f09f460df887faac2d2183f51a5de6492fb4cdbb4cf3e5cb45ec4297104117f160e819f3c556a4d7df739f14ff7b0fa77bcb49d13dd4d71df4941d402d06b3a382fd69434a9db0960671b81da9b3f29b9c6219d0a5377bcfac9521ef17ad65b32118d528de0b775404f2e8828b677a923b90f39c59b5b07100ecf86001e86d5d0"
+                },
+                {
+                  "vec": [
+                    {
+                      "bytes": "28d91750661fb24465616eb4ef70f381c7863cd970d17f4da840d102264eeff7"
+                    },
+                    {
+                      "bytes": "000000000000000000000000000000000000000000000000000000000002cf4c"
+                    },
+                    {
+                      "bytes": "000000000000000000000000000000000000000000000000000000000002e2d4"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "sub_invocations": []
+        }
+      ]
+    ],
     [],
     []
   ],
@@ -129,6 +160,26 @@
           "data": {
             "contract_data": {
               "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "ledger_key_nonce": {
+                  "nonce": "1033654523790656264"
+                }
+              },
+              "durability": "temporary",
+              "val": "void"
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 6311999
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
               "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4",
               "key": {
                 "vec": [
@@ -178,6 +229,14 @@
                     },
                     "val": {
                       "i128": "189140"
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "control_proven"
+                    },
+                    "val": {
+                      "bool": true
                     }
                   },
                   {
