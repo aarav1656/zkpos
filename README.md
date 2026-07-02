@@ -18,26 +18,54 @@ reserve holder's live token balance cross-contract at submit time and rejects an
 attestation whose declared reserves exceeds it. So the chain enforces
 `totalLiabilities <= reserves <= real on-chain balance` end to end.
 
+## Highlights (all verified on Stellar testnet, Protocol 27)
+
+Current contract:
+[`CD547PEN53FRUV6VQMSAHMETVCXHXCHLENUBKKMQD7PI36F3W72IXRGI`](https://stellar.expert/explorer/testnet/contract/CD547PEN53FRUV6VQMSAHMETVCXHXCHLENUBKKMQD7PI36F3W72IXRGI)
+· `14/14` contract tests pass.
+
+- **Reserves bound to a real on-chain balance (M4): VERIFIED.** `submit_attestation`
+  reads `balance(reserve_holder, token)` cross-contract and rejects `ReserveUnbacked #5`
+  if declared reserves exceed it. Bound attestation `e5061222…` (`bound_reserves=189140`);
+  inclusion proof `c83185c6…` → `true`.
+- **Proof-of-assets CONTROL (UPGRADE 2): VERIFIED.** `submit_attestation` now requires
+  `reserve_holder.require_auth()` (per-invocation ed25519 challenge), so the bound
+  reserve is a **controlled** account, not just any holder. Auth-gate proven by test
+  `submit_without_reserve_holder_auth_fails`.
+- **Non-omission signed leaves (UPGRADE 1): VERIFIED.** Customers sign their own leaves;
+  `register_signed_leaves` re-verifies every ed25519 signature on-chain (`d8700e0f…`,
+  4 sigs). An omitted user proves omission on-chain: `verify_signed_claim` succeeds while
+  the leaf is absent (`a1599256…`, epoch-1 omitted root `37b08606…`). A forged leaf is
+  rejected on-chain. Honest caveat: omission is detectable by the victim, **not
+  unilaterally preventable** (bulletin-board assumption).
+- **Scale: VERIFIED to 256 accounts.** Depth 8 = 256 accounts: constant ~806-byte proof,
+  **0.98 s** on-chain verify. Proof size + verify stay constant as the book grows. Depth
+  10 (1,024 accounts) is **NOT-YET**: blocked on the 2.3 GB `2^21` ptau provisioning,
+  not the circuit. See `BENCHMARKS.md`.
+
+Every claim above is backed by a real tx hash or a passing test (`UPGRADES-STATUS.md`,
+`BENCHMARKS.md`); anything not yet implemented is tagged NOT-YET.
+
 ## What runs today (verified)
 
-### Milestone 1 — circuits + real proofs (BN254)
+### Milestone 1: circuits + real proofs (BN254)
 - `circuits/solvency.circom` (20,511 constraints) and `circuits/inclusion.circom`.
 - Real snarkjs Groth16 artifacts (verification keys, proofs, public signals) for
   both circuits. Negative-balance and insolvent books are rejected at witness
   generation. See `circuits/README.md` and `logs/prove_run.log`
   (`SUMMARY: pass=4 fail=0`).
 
-### Milestone 2 — on-chain verification (Soroban, testnet)
-- `contracts/proof-of-reserves/` — a Soroban contract that verifies our real
+### Milestone 2: on-chain verification (Soroban, testnet)
+- `contracts/proof-of-reserves/`: a Soroban contract that verifies our real
   BN254 Groth16 proofs on-chain via Protocol 27 host functions:
-  - `submit_attestation(proof, public_signals)` — verifies the solvency proof;
+  - `submit_attestation(proof, public_signals)`: verifies the solvency proof;
     stores `{rootHash, totalLiabilities, reserves, timestamp}` only if valid,
     panics otherwise.
-  - `verify_inclusion(proof, public_signals)` — checks a user's inclusion proof
+  - `verify_inclusion(proof, public_signals)`: checks a user's inclusion proof
     against the stored solvent root; returns `true`/`false`.
-  - `get_attestation()` / `epoch_count()` — read the latest attestation.
-- `contracts/scripts/convert.js` — snarkjs → Soroban byte-layout converter.
-- `contracts/proof-of-reserves/src/test.rs` — 6 tests driven by the **real**
+  - `get_attestation()` / `epoch_count()`: read the latest attestation.
+- `contracts/scripts/convert.js`: snarkjs → Soroban byte-layout converter.
+- `contracts/proof-of-reserves/src/test.rs`: 6 tests driven by the **real**
   proof: valid proof verifies on-chain, tampered proof is rejected, inclusion
   passes against the stored root and fails against a wrong root.
 
@@ -46,7 +74,7 @@ Original M2 deployment (self-declared reserves) contract ID
 byte-encoding notes and reproduction commands in
 [`contracts/M2-STATUS.md`](contracts/M2-STATUS.md).
 
-### Milestone 4 — reserves bound to a real on-chain balance (the differentiator)
+### Milestone 4: reserves bound to a real on-chain balance (the differentiator)
 - `submit_attestation` now reads `balance(reserve_holder, reserve_token)`
   cross-contract (SEP-41 SAC) and panics `ReserveUnbacked` if the ZK-declared
   reserves exceeds the real balance. The holder + token are set immutably in the
@@ -66,7 +94,7 @@ attestation tx `e506122203af411ff41ddf7628be9e1731060de2c58770b4a39e81492f5a4e62
 on-chain (`Error(Contract, #5)`). Full details, all tx hashes and the precise
 trust model: [`contracts/M4-STATUS.md`](contracts/M4-STATUS.md).
 
-### Upgrades — proof-of-liabilities non-omission + proof-of-assets control (the conceptual wins)
+### Upgrades: proof-of-liabilities non-omission + proof-of-assets control (the conceptual wins)
 - **Non-omission (UPGRADE 1).** Each customer signs their own liability leaf with
   their ed25519 (Stellar) key; the contract re-verifies those signatures on-chain
   (`register_signed_leaves` / `verify_signed_claim`) and publishes the signed-leaf
@@ -74,7 +102,7 @@ trust model: [`contracts/M4-STATUS.md`](contracts/M4-STATUS.md).
   claim verifies on-chain while their leaf is provably absent from the attested
   root. The issuer cannot fabricate or downgrade a leaf (a forged signature is
   rejected on-chain). Honest caveat: omission is *detectable by the victim*, not
-  unilaterally preventable — users must keep their signed claim and check each
+  unilaterally preventable: users must keep their signed claim and check each
   epoch (bulletin-board assumption).
 - **Assets control (UPGRADE 2).** `submit_attestation` now requires the reserve
   holder to authorize it (`require_auth`, a per-invocation ed25519 challenge), so
@@ -105,24 +133,34 @@ frontend/        Next.js board + in-browser snarkjs proving (issuer / inclusion 
 PRD.md, ARCHITECTURE.md
 ```
 
-## Scope caveats (honest disclosure)
+## Limitations (honest, consolidated)
 
-- **Trusted setup.** The Groth16 phase-2 is a single-contributor setup, not a
-  production multi-party ceremony (the BN254 phase-1 Hermez ptau is public). See
-  `circuits/README.md`.
-- **Proof of assets.** `reserves` is now bound on-chain to the live token balance
-  of a fixed reserve holder (see Milestone 4), so it is no longer merely trusted.
-  Remaining NOT-YET: aggregating balances across **multiple** holders/assets and
-  attesting reserves that live on other chains. See `contracts/M4-STATUS.md`.
-- **Book omission** is now **detectable** via user-signed leaves verified
-  on-chain (UPGRADE 1): an omitted user holds a chain-verifiable claim while
-  their leaf is provably absent from the attested root. It is detectable by the
-  victim, not unilaterally preventable — that needs users to keep their signed
-  claim and check each epoch (the bulletin-board assumption). See
-  [`UPGRADES-STATUS.md`](UPGRADES-STATUS.md).
-- **Rejected-proof tx.** An invalid proof is rejected during Soroban preflight
-  (contract error `#1`), so it never lands on-ledger and has no tx hash — the
-  intended security outcome, explained in `contracts/M2-STATUS.md`.
+- **Book omission is detectable, not unilaterally preventable.** User-signed leaves
+  verified on-chain (UPGRADE 1) let an omitted user prove they should have been counted
+  (chain-verifiable signed claim + provably absent leaf), but full non-omission
+  fundamentally needs users to keep their signed claim and **check each epoch** (the
+  bulletin-board assumption). Irreducible for any PoR; same as Vitalik / Summa. NOT-YET:
+  unilateral prevention.
+- **In-circuit signature binding: NOT-YET.** Verifying each user's signature *inside*
+  the SNARK (so the root provably contains only signed leaves) needs Baby-Jubjub EdDSA
+  (~4k constraints/sig, ~2^17 ptau + fresh phase-2). We verify signatures on-chain
+  instead, which needs no new setup. See [`UPGRADES-STATUS.md`](UPGRADES-STATUS.md).
+- **Single holder / single asset.** `reserves` is bound on-chain to one fixed reserve
+  holder's live balance and its control is proven via `require_auth` (UPGRADE 2).
+  NOT-YET: aggregating balances across **multiple** holders/assets or other chains; and
+  holding a balance is control, **not** proof of segregated, unencumbered custody
+  (control ≠ segregation).
+- **Trusted setup: phase-2 single-contributor.** Groth16 phase-2 is a single-contributor
+  setup, not a production multi-party ceremony (phase-1 is the public Hermez ptau). A
+  production deployment needs a ceremony. See `circuits/README.md`.
+- **Scale wall at depth 10: NOT-YET.** Depth 8 (256 accounts) is fully proved + verified
+  (constant ~806-byte proof, sub-second verify). Depth 10 (1,024 accounts) is blocked on
+  the 2.3 GB `2^21` Hermez ptau download / phase-2 memory: a provisioning problem, not a
+  circuit problem. See [`BENCHMARKS.md`](BENCHMARKS.md).
+- **Testnet only, unaudited deps.** Not for real value.
+- **Rejected-proof tx.** An invalid proof is rejected during Soroban preflight (contract
+  error `#1`), so it never lands on-ledger and has no tx hash: the intended security
+  outcome, explained in `contracts/M2-STATUS.md`.
 
 ## Build / test / deploy
 
