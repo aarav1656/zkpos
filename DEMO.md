@@ -110,7 +110,7 @@ Testnet only. Everything shown is real: real proofs generated in the browser, re
 
 ## Reference facts to keep on screen
 
-- Authoritative contract: CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK
+- Authoritative contract: CBTN433JB2LSFHPLGEZTLEW43IKKXPKN5AYHJVMLKO4NN6EQNBVDRJP4
 - Network: Stellar testnet, Protocol 27, BN254 plus Poseidon host functions
 - Stack: Circom plus Groth16, snarkjs in the browser, Soroban verifier
 - Wallet: Freighter via Stellar Wallets Kit signs the reserve-holder attestation

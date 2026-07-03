@@ -68,7 +68,7 @@ The field around proof-of-reserves either simulates proving, self declares asset
 
 ## Proof it is real
 
-- Authoritative contract: CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK
+- Authoritative contract: CBTN433JB2LSFHPLGEZTLEW43IKKXPKN5AYHJVMLKO4NN6EQNBVDRJP4
 - Contract tests: 26 passing, including replay, downgrade, control, and non-omission cases
 - Every cited transaction resolves on stellar.expert
 - Stack: Circom plus Groth16, snarkjs in the browser, Soroban verifier with BN254 and Poseidon

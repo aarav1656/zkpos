@@ -30,7 +30,7 @@ Four views:
 
 | Item | Value |
 |---|---|
-| Contract ID | `CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK` |
+| Contract ID | `CBTN433JB2LSFHPLGEZTLEW43IKKXPKN5AYHJVMLKO4NN6EQNBVDRJP4` |
 | Network | Stellar testnet, Protocol 27 |
 | RPC | `https://soroban-testnet.stellar.org` |
 | Horizon | `https://horizon-testnet.stellar.org` |

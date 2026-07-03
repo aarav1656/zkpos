@@ -58,12 +58,12 @@
               "function_name": "submit_attestation",
               "args": [
                 {
-                  "bytes": "07009ce9e4e2687b4356758d9a66d8d22ea67b10e140bc2a820c2a47b6f9859903d9de98c5928d0044f4bcbf7d936dc5bfacc6e0eb3e6f54c4c4849ce0685ddf16c4f15a158d8be8ba65082df8b014a6ae0ee392bb3efd996e9ba366fde04dc9052ede129bc8672d69047c5099dd00853833968623b1033adedd212c76d528d31baf260d7c804527f0c7bdba2d45da6bce1331ec298efab0de63d6d50183d1b8189d221f6283169a72f157f7d18bfbbea342dd9b175fbe6aedb7c37ecdee5a380a12497e4892b91e2bc265347a1bf8bd30837f99c1e9fb9b1934bd12910ef7d708b561b636a0395d1ec46f09d102f1b03261ba6ba72848e3bdd273109ed542b0"
+                  "bytes": "1c24838ad80c895f319ca8fdb8f4ce27b0b0949a34c17ec2cbd14333aedffe480f1a4cb9b7c6206f643e9aacf7a20eed08e6a0e2886f8d2a9c21c5f6f4cd167c07a35d4797b966a33585f77758bdf6228dd6d440d8561fdca8e8f0303261c1de22d25edc98fd84660377fcbdac6587176f19132ce51d6b9c88d646f71f8ec6a028007f85a70763de5e800b363a04c972d0d33a40f767a1c8971c3faabc413c231fb2dc650c1a8376d59540e166dc1a8055d3c0ee5a68e6cd376c38a32422a1401c05e53962518b19d56b737679f257f48e13a349a912eb6cc121e3d588b209d3043f29979c95b8a0d16d036202d977d330513158cb2e8f83abf2e7c4be80c925"
                 },
                 {
                   "vec": [
                     {
-                      "bytes": "200843d37b5aa26f7e55ba4b9d71cbbac446db86ac12bfc1b083861c0b8d552b"
+                      "bytes": "0e9f07bd4bdc53b4b6d7e13628e3ce92fe9585b86c5a4adbd4daf158c39346d7"
                     },
                     {
                       "bytes": "0000000000000000000000000000000000000000000000000000000000004e20"
@@ -286,7 +286,7 @@
                       "symbol": "root_hash"
                     },
                     "val": {
-                      "bytes": "200843d37b5aa26f7e55ba4b9d71cbbac446db86ac12bfc1b083861c0b8d552b"
+                      "bytes": "0e9f07bd4bdc53b4b6d7e13628e3ce92fe9585b86c5a4adbd4daf158c39346d7"
                     }
                   },
                   {
@@ -353,13 +353,13 @@
                     "val": {
                       "vec": [
                         {
-                          "bytes": "14b5f30a69b86a899d3c3bcb1e995b3b2df4a1e25cef2b918a89b533b53de3d2"
+                          "bytes": "1d8c703ed33bf4e09fce630a083e059a621686ac006c600fa2ca2e5a06036441"
                         },
                         {
-                          "bytes": "2957f7f4a84396fcf6022d7f3aa48164c284e3428e52a25ab5cba55ffb0ffcd6"
+                          "bytes": "2f522bc47680648db0d1a79f89cdf65adb59f6556347180e50adbc1e4502208f"
                         },
                         {
-                          "bytes": "169a664716ebec69ee0c8f1264a360cb440b73c09f76a40b4bdbb5728ac19317"
+                          "bytes": "0ac185d17aa4c927cd18678d1aeda236289a3f897a71d82308b0c2fd9c1bc903"
                         }
                       ]
                     }
@@ -369,7 +369,7 @@
                       "symbol": "registry_root"
                     },
                     "val": {
-                      "bytes": "0b8f3c57f2f5566edca12946a5290d66579c24ca4e85c49b21e46b0e166c587f"
+                      "bytes": "b92f0cc15cd551630473c46149ba873ce91dbf10bb624ada2661a122d83cf878"
                     }
                   }
                 ]
@@ -393,7 +393,7 @@
                     "symbol": "SeenRoot"
                   },
                   {
-                    "bytes": "200843d37b5aa26f7e55ba4b9d71cbbac446db86ac12bfc1b083861c0b8d552b"
+                    "bytes": "0e9f07bd4bdc53b4b6d7e13628e3ce92fe9585b86c5a4adbd4daf158c39346d7"
                   }
                 ]
               },

@@ -21,7 +21,7 @@ attestation whose declared reserves exceeds it. So the chain enforces
 ## Highlights (all verified on Stellar testnet, Protocol 27)
 
 Current fixed contract (all advanced upgrades plus adversarial-audit fixes):
-[`CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK`](https://stellar.expert/explorer/testnet/contract/CDGNPPPT4YSTUTZ4NFNKMWJXUEVHU5CPDR57EI644LBLKUQX2LOLYHTK)
+[`CBTN433JB2LSFHPLGEZTLEW43IKKXPKN5AYHJVMLKO4NN6EQNBVDRJP4`](https://stellar.expert/explorer/testnet/contract/CBTN433JB2LSFHPLGEZTLEW43IKKXPKN5AYHJVMLKO4NN6EQNBVDRJP4)
 · `25/25` contract tests pass.
 
 - **IN-CIRCUIT non-omission (FIX 1): VERIFIED.** Each customer's Baby-JubJub
